@@ -11,8 +11,8 @@ import {
   isValidMaterialId,
 } from './materials.js';
 
-export const DEFAULT_WIDTH = 240;
-export const DEFAULT_HEIGHT = 160;
+export const DEFAULT_WIDTH = 480;
+export const DEFAULT_HEIGHT = 320;
 export const DEFAULT_SEED = 0x51a7d1ab;
 
 export interface RawGridState {
@@ -23,6 +23,7 @@ export interface RawGridState {
   readonly temp: Int16Array;
   readonly life: Uint16Array;
   readonly colorVar: Uint8Array;
+  readonly velY?: Int8Array;
 }
 
 export class Grid {
@@ -36,6 +37,8 @@ export class Grid {
   tempScratch: Int16Array;
   life: Uint16Array;
   colorVar: Uint8Array;
+  /** Per-cell falling speed (in cells/tick, clamped) for realistic gravity acceleration. */
+  velY: Int8Array;
   /** Stamp buffer: cell holds `stepStamp` when already moved in the current tick. */
   updated: Uint8Array;
 
@@ -60,6 +63,7 @@ export class Grid {
     this.tempScratch = new Int16Array(this.size);
     this.life = new Uint16Array(this.size);
     this.colorVar = new Uint8Array(this.size);
+    this.velY = new Int8Array(this.size);
     this.updated = new Uint8Array(this.size);
     this.rngState = seed >>> 0 || DEFAULT_SEED;
 
@@ -117,6 +121,7 @@ export class Grid {
     this.life[i] =
       def.baseLife > 0 ? def.baseLife + (def.lifeJitter > 0 ? this.randInt(def.lifeJitter) : 0) : 0;
     this.colorVar[i] = this.nextUint32() & 0xff;
+    this.velY[i] = 0;
   }
 
   swapIndices(a: number, b: number): void {
@@ -136,6 +141,10 @@ export class Grid {
     this.colorVar[a] = this.colorVar[b] ?? 0;
     this.colorVar[b] = varA;
 
+    const velA = this.velY[a] ?? 0;
+    this.velY[a] = this.velY[b] ?? 0;
+    this.velY[b] = velA;
+
     this.updated[a] = this.stepStamp;
     this.updated[b] = this.stepStamp;
   }
@@ -154,6 +163,7 @@ export class Grid {
     this.tempScratch.fill(AMBIENT_TEMP_C);
     this.life.fill(0);
     this.colorVar.fill(0);
+    this.velY.fill(0);
     this.updated.fill(0);
     this.tick = 0;
     this.stepStamp = 0;
@@ -180,7 +190,7 @@ export class Grid {
    * Powders/gases/sparks can scatter lightly so piles look natural.
    */
   paintCircle(cx: number, cy: number, radius: number, id: MaterialId, overwrite = false): void {
-    const r = Math.max(0, Math.min(24, Math.floor(radius)));
+    const r = Math.max(0, Math.min(36, Math.floor(radius)));
     const r2 = r * r;
     const def = getMaterial(id);
     const scatter =
@@ -253,6 +263,7 @@ export class Grid {
       temp: this.temp.slice(),
       life: this.life.slice(),
       colorVar: this.colorVar.slice(),
+      velY: this.velY.slice(),
     };
   }
 
@@ -271,6 +282,11 @@ export class Grid {
     this.temp.set(state.temp);
     this.life.set(state.life);
     this.colorVar.set(state.colorVar);
+    if (state.velY && state.velY.length === this.size) {
+      this.velY.set(state.velY);
+    } else {
+      this.velY.fill(0);
+    }
     this.updated.fill(0);
     this.tick = state.tick;
     return true;

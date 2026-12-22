@@ -3,8 +3,9 @@
 A real-time **falling-sand, thermodynamics, and cellular chemistry sandbox** built with zero runtime dependencies, TypeScript, and HTML5 Canvas.
 
 ## Features
+- **High-resolution `480 × 320` pixel world** (153,600 cells) with procedural material textures (sedimentary stone strata, wood grain, brushed metal, crystalline ice, translucent glass refraction, Beer-Lambert depth-darkened water with wave crests, iridescent oil sheen, blackbody fire core), contact bevels/AO, and a quarter-res blurred additive glow lightmap.
 - **16 materials**: Empty, Sand, Water, Oil, Stone, Wood, Glass, Metal, Ice, Fire, Smoke, Steam, Acid, Seed, Plant, and Spark.
-- **Thermodynamics & phase changes**: 4-neighbor heat conduction, ambient cooling to `22 °C`, Water ↔ Ice (`< 0 °C` / `> 2 °C`), Water ↔ Steam (`>= 100 °C` / `< 85 °C`), and Sand → Glass (`>= 900 °C`).
+- **Realistic physics**: Gravity acceleration (`velY`), fast-falling water splashes, convective rising smoke/steam/fire plumes, organic branching plant growth, charring wood heat darkening, thermal diffusion to `22 °C`, Water ↔ Ice (`< 0 °C` / `> 2 °C`), Water ↔ Steam (`>= 100 °C` / `< 85 °C`), and Sand → Glass (`>= 900 °C`).
 - **Chemistry**: Acid dissolves Metal/Stone/Wood/Plant/Sand/Ice (but not Glass); Fire ignites Oil, Wood, and Plant; Water extinguishes Fire into Steam; Seeds sprout into climbing Plants when wet; Sparks conduct through Metal.
 - **Thermal vision overlay**: Smooth inferno colormap (`-50 °C` to `1200 °C`), toggleable full or blended.
 - **Controls & snapshots**: Pause/step, brush resizing, right-click erase, 12-slot undo (`Ctrl+Z`), hover inspector (`x, y`, material, `°C`), and validated RLE-compressed JSON save/load.

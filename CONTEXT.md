@@ -1,6 +1,6 @@
 # sandlab — Context & Checks
 
-One job: run a deterministic, 60 FPS cellular physics & thermodynamics sandbox (`240 × 160` grid) in the browser with zero runtime dependencies.
+One job: run a deterministic, 60 FPS cellular physics & thermodynamics sandbox (`480 × 320` grid) in the browser with zero runtime dependencies.
 
 ## Inputs
 - Project rules: [AGENTS.md](AGENTS.md)

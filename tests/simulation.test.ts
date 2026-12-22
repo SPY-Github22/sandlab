@@ -330,11 +330,11 @@ describe('UndoStack and performance budget', () => {
     assert.equal(stack.popInto(grid), false);
   });
 
-  it('completes 100 full 240x160 simulation ticks comfortably within budget', () => {
+  it('completes 100 full 480x320 simulation ticks comfortably within budget', () => {
     const grid = new Grid(DEFAULT_WIDTH, DEFAULT_HEIGHT);
-    grid.paintCircle(80, 40, 20, MaterialId.Sand, true);
-    grid.paintCircle(140, 40, 18, MaterialId.Water, true);
-    grid.paintCircle(180, 60, 12, MaterialId.Fire, true);
+    grid.paintCircle(140, 80, 32, MaterialId.Sand, true);
+    grid.paintCircle(260, 80, 28, MaterialId.Water, true);
+    grid.paintCircle(360, 120, 20, MaterialId.Fire, true);
 
     const start = performance.now();
     runTicks(grid, 100);

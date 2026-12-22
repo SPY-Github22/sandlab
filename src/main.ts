@@ -26,79 +26,119 @@ function requireEl<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
-/** Seed a compact living chemistry diorama so the first frame is immediately alive. */
+function fillRect(
+  grid: Grid,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  id: MaterialId,
+  tempOverride?: number,
+): void {
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      grid.setCell(x, y, id, tempOverride);
+    }
+  }
+}
+
+/** Seed a detailed 480×320 chemistry laboratory diorama showcasing lighting & physics. */
 function seedStarterScene(grid: Grid): void {
   grid.clear();
 
-  // Floor shelf of stone across bottom edge.
+  // Rolling sedimentary stone bedrock along the bottom.
   for (let x = 0; x < grid.width; x++) {
-    grid.setCell(x, grid.height - 1, MaterialId.Stone);
-    grid.setCell(x, grid.height - 2, MaterialId.Stone);
-  }
-
-  // Left: Glass beaker holding safe Acid above a thin Metal bridge.
-  for (let y = 78; y <= 118; y++) {
-    grid.setCell(26, y, MaterialId.Glass);
-    grid.setCell(62, y, MaterialId.Glass);
-  }
-  for (let x = 26; x <= 62; x++) {
-    grid.setCell(x, 118, MaterialId.Glass);
-    grid.setCell(x, 119, MaterialId.Glass);
-  }
-  for (let y = 92; y <= 116; y++) {
-    for (let x = 28; x <= 60; x++) {
-      grid.setCell(x, y, MaterialId.Acid);
+    const mound = Math.round(Math.sin(x * 0.018) * 5 + Math.cos(x * 0.05) * 2);
+    const topY = grid.height - 10 + mound;
+    for (let y = topY; y < grid.height; y++) {
+      grid.setCell(x, y, MaterialId.Stone);
     }
   }
 
-  // Center-left: Metal conductor bar leading toward an oil tray.
-  for (let x = 86; x <= 148; x++) {
-    grid.setCell(x, 116, MaterialId.Metal);
-    grid.setCell(x, 117, MaterialId.Metal);
-  }
-  grid.setCell(88, 114, MaterialId.Spark);
+  // Upper-left: Thick stone brazier with burning Wood logs and glowing Fire.
+  fillRect(grid, 42, 108, 118, 116, MaterialId.Stone);
+  fillRect(grid, 42, 98, 49, 108, MaterialId.Stone);
+  fillRect(grid, 111, 98, 118, 108, MaterialId.Stone);
+  fillRect(grid, 56, 102, 104, 107, MaterialId.Wood);
+  fillRect(grid, 62, 97, 98, 101, MaterialId.Wood, 195);
+  grid.paintCircle(72, 90, 9, MaterialId.Fire, true);
+  grid.paintCircle(88, 92, 8, MaterialId.Fire, true);
+  grid.paintCircle(80, 82, 6, MaterialId.Fire, true);
+  // Warm sand pile resting beside the brazier waiting to be glass-forged.
+  grid.paintCircle(104, 93, 7, MaterialId.Sand, true);
 
-  // Center: Stone basin filled with Water, floating Oil, and a sprouting Seed.
-  for (let y = 126; y <= 156; y++) {
-    grid.setCell(84, y, MaterialId.Stone);
-    grid.setCell(160, y, MaterialId.Stone);
-  }
-  for (let x = 84; x <= 160; x++) {
-    grid.setCell(x, 156, MaterialId.Stone);
-  }
-  for (let y = 136; y <= 154; y++) {
-    for (let x = 86; x <= 158; x++) {
-      grid.setCell(x, y, y < 141 ? MaterialId.Oil : MaterialId.Water);
+  // Lower-left: Thick translucent Glass beaker filled with glowing Acid.
+  fillRect(grid, 46, 168, 50, 260, MaterialId.Glass);
+  fillRect(grid, 126, 168, 130, 260, MaterialId.Glass);
+  fillRect(grid, 46, 256, 130, 262, MaterialId.Glass);
+  // Flared beaker lip.
+  fillRect(grid, 41, 165, 48, 169, MaterialId.Glass);
+  fillRect(grid, 128, 165, 135, 169, MaterialId.Glass);
+  // Acid pool safely contained inside Glass.
+  fillRect(grid, 51, 204, 125, 255, MaterialId.Acid);
+  // Small glass shelf ledge holding stone blocks under an acid drip.
+  fillRect(grid, 44, 263, 132, 267, MaterialId.Stone);
+
+  // Upper-center: Timber arch holding a faceted Ice block with hanging icicles.
+  fillRect(grid, 200, 128, 286, 134, MaterialId.Wood);
+  fillRect(grid, 204, 135, 211, 152, MaterialId.Stone);
+  fillRect(grid, 275, 135, 282, 152, MaterialId.Stone);
+  fillRect(grid, 214, 88, 272, 127, MaterialId.Ice);
+  // Icicle tips below the wood shelf.
+  for (let i = 0; i < 4; i++) {
+    const cx = 224 + i * 14;
+    for (let dy = 0; dy < 10 - (i % 2) * 3; dy++) {
+      const half = Math.max(0, 2 - Math.floor(dy / 4));
+      fillRect(grid, cx - half, 135 + dy, cx + half, 135 + dy, MaterialId.Ice);
     }
   }
-  // Small wood shelf with Ice above the basin so water drips slowly.
-  for (let x = 112; x <= 136; x++) {
-    grid.setCell(x, 66, MaterialId.Wood);
-    grid.setCell(x, 67, MaterialId.Wood);
-  }
-  for (let y = 52; y <= 64; y++) {
-    for (let x = 116; x <= 132; x++) {
-      grid.setCell(x, y, MaterialId.Ice);
+
+  // Center-left: Brushed Metal conductor rail carrying bright Sparks.
+  fillRect(grid, 162, 204, 298, 209, MaterialId.Metal);
+  fillRect(grid, 160, 198, 165, 212, MaterialId.Metal);
+  fillRect(grid, 295, 198, 300, 212, MaterialId.Metal);
+  grid.paintCircle(170, 201, 4, MaterialId.Spark, true);
+  grid.setCell(178, 202, MaterialId.Spark);
+
+  // Center-bottom: Deep Stone cistern with Beer-Lambert Water + iridescent Oil layer.
+  fillRect(grid, 162, 240, 168, 308, MaterialId.Stone);
+  fillRect(grid, 322, 240, 328, 308, MaterialId.Stone);
+  fillRect(grid, 162, 302, 328, 309, MaterialId.Stone);
+  fillRect(grid, 169, 260, 321, 301, MaterialId.Water);
+  fillRect(grid, 169, 250, 321, 259, MaterialId.Oil);
+
+  // Right: Layered Stone plateau with lush Sand dune, falling Water stream & sprouting Seeds.
+  fillRect(grid, 356, 254, 456, 262, MaterialId.Stone);
+  fillRect(grid, 362, 263, 372, 312, MaterialId.Stone);
+  fillRect(grid, 440, 263, 450, 312, MaterialId.Stone);
+  // Sculpted natural sand dune.
+  for (let x = 376; x <= 448; x++) {
+    const dx = (x - 412) / 36;
+    const h = Math.round(Math.max(0, (1 - dx * dx) * 34));
+    for (let y = 253 - h; y <= 253; y++) {
+      grid.setCell(x, y, MaterialId.Sand);
     }
   }
-
-  // Right: Sand dune + glass-melting ember bowl + plants.
-  for (let x = 178; x <= 228; x++) {
-    grid.setCell(x, 140, MaterialId.Stone);
-    grid.setCell(x, 141, MaterialId.Stone);
+  // Tiny overhead stone spout feeding water droplets onto seeds & sand.
+  fillRect(grid, 384, 152, 412, 160, MaterialId.Stone);
+  grid.paintCircle(398, 174, 7, MaterialId.Water, true);
+  // Cluster of living plants and sprouting seeds on the left ledge of the plateau.
+  for (let py = 236; py <= 253; py++) {
+    const sway = Math.round(Math.sin(py * 0.24) * 2);
+    grid.setCell(366 + sway, py, MaterialId.Plant);
+    grid.setCell(367 + sway, py, MaterialId.Plant);
+    if (py % 4 === 0) {
+      grid.setCell(364 + sway, py, MaterialId.Plant);
+      grid.setCell(369 + sway, py, MaterialId.Plant);
+    }
   }
-  grid.paintCircle(203, 128, 11, MaterialId.Sand, true);
-  grid.paintCircle(198, 92, 4, MaterialId.Water, true);
-  grid.setCell(186, 138, MaterialId.Seed);
-  grid.setCell(190, 138, MaterialId.Seed);
-  grid.setCell(188, 139, MaterialId.Water);
+  grid.paintCircle(372, 252, 3, MaterialId.Seed, true);
+  grid.paintCircle(376, 252, 3, MaterialId.Water, true);
 
-  // Subtle decorative torch flame on left upper shelf.
-  for (let x = 36; x <= 52; x++) {
-    grid.setCell(x, 58, MaterialId.Wood);
-    grid.setCell(x, 59, MaterialId.Wood);
-  }
-  grid.paintCircle(44, 53, 3, MaterialId.Fire, true);
+  // Subtle decorative ember glow on a distant floating steel ledge.
+  fillRect(grid, 368, 92, 434, 97, MaterialId.Metal);
+  fillRect(grid, 378, 86, 424, 91, MaterialId.Wood);
+  grid.paintCircle(401, 79, 6, MaterialId.Fire, true);
 }
 
 const KEY_TO_MATERIAL: Record<string, MaterialId> = {
@@ -212,7 +252,7 @@ function init(): void {
   }
 
   function setBrushRadius(next: number): void {
-    brushRadius = Math.max(1, Math.min(16, Math.round(next)));
+    brushRadius = Math.max(1, Math.min(28, Math.round(next)));
     brushRange.value = String(brushRadius);
     brushValue.textContent = `${brushRadius}px`;
   }

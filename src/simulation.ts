@@ -1,15 +1,37 @@
 /**
  * Pure cellular automaton physics, thermodynamics, and chemistry engine.
+ * Flat lookup tables and vertical velocity keep 480×320 running smoothly at 60 FPS.
  * Zero DOM dependencies — runs identically in browser and Node 22.
  */
 
 import { Grid } from './grid.js';
 import {
   AMBIENT_TEMP_C,
+  MATERIAL_COUNT,
+  MATERIALS,
   MaterialId,
   clampTemp,
-  getMaterial,
 } from './materials.js';
+
+// Precomputed flat material tables avoid object allocation/lookup in hot loops.
+const MAT_DENSITY = new Uint8Array(MATERIAL_COUNT);
+const MAT_DISPERSION = new Uint8Array(MATERIAL_COUNT);
+const MAT_CONDUCTIVITY = new Float32Array(MATERIAL_COUNT);
+const MAT_FLAMMABILITY = new Float32Array(MATERIAL_COUNT);
+const MAT_CORRODIBLE = new Uint8Array(MATERIAL_COUNT);
+const MAT_IS_SOLID_OR_POWDER = new Uint8Array(MATERIAL_COUNT);
+const MAT_IS_GAS_OR_ENERGY = new Uint8Array(MATERIAL_COUNT);
+
+for (let id = 0; id < MATERIAL_COUNT; id++) {
+  const def = MATERIALS[id]!;
+  MAT_DENSITY[id] = def.density;
+  MAT_DISPERSION[id] = def.dispersion;
+  MAT_CONDUCTIVITY[id] = def.conductivity;
+  MAT_FLAMMABILITY[id] = def.flammability;
+  MAT_CORRODIBLE[id] = def.corrodible ? 1 : 0;
+  MAT_IS_SOLID_OR_POWDER[id] = def.state === 'solid' || def.state === 'powder' ? 1 : 0;
+  MAT_IS_GAS_OR_ENERGY[id] = def.state === 'gas' || def.state === 'energy' ? 1 : 0;
+}
 
 const NEIGHBORS_4: readonly (readonly [number, number])[] = [
   [1, 0],
@@ -29,63 +51,65 @@ const NEIGHBORS_8: readonly (readonly [number, number])[] = [
   [-1, -1],
 ];
 
-function isEmptyOrLighterFluid(targetMat: MaterialId, myDensity: number): boolean {
+const MAX_FALL_SPEED = 4;
+
+function canDisplace(targetMat: number, myDensity: number): boolean {
   if (targetMat === MaterialId.Empty) return true;
-  const target = getMaterial(targetMat);
-  if (target.state === 'solid' || target.state === 'powder') return false;
-  return target.density < myDensity;
+  if (MAT_IS_SOLID_OR_POWDER[targetMat] === 1) return false;
+  return (MAT_DENSITY[targetMat] ?? 0) < myDensity;
 }
 
-function isEmptyOrGas(targetMat: MaterialId): boolean {
-  if (targetMat === MaterialId.Empty) return true;
-  const state = getMaterial(targetMat).state;
-  return state === 'gas' || state === 'energy';
+function canGasDisplace(targetMat: number): boolean {
+  return targetMat === MaterialId.Empty || MAT_IS_GAS_OR_ENERGY[targetMat] === 1;
 }
 
 function diffuseHeat(grid: Grid): void {
   const { width, height, material, temp, tempScratch } = grid;
+  const maxX = width - 1;
+  const maxY = height - 1;
 
   for (let y = 0; y < height; y++) {
     const row = y * width;
     for (let x = 0; x < width; x++) {
       const i = row + x;
-      const mat = material[i] as MaterialId;
-      const def = getMaterial(mat);
+      const mat = material[i] ?? 0;
       const tSelf = temp[i] ?? AMBIENT_TEMP_C;
+      const selfCond = MAT_CONDUCTIVITY[mat] ?? 0.08;
 
       let delta = 0;
-      const selfCond = def.conductivity;
 
       if (x > 0) {
         const j = i - 1;
-        const nCond = getMaterial(material[j] as MaterialId).conductivity;
-        delta += ((temp[j] ?? AMBIENT_TEMP_C) - tSelf) * Math.min(selfCond, nCond) * 0.25;
+        const nCond = MAT_CONDUCTIVITY[material[j] ?? 0] ?? 0.08;
+        const k = selfCond < nCond ? selfCond : nCond;
+        delta += ((temp[j] ?? AMBIENT_TEMP_C) - tSelf) * k * 0.24;
       }
-      if (x + 1 < width) {
+      if (x < maxX) {
         const j = i + 1;
-        const nCond = getMaterial(material[j] as MaterialId).conductivity;
-        delta += ((temp[j] ?? AMBIENT_TEMP_C) - tSelf) * Math.min(selfCond, nCond) * 0.25;
+        const nCond = MAT_CONDUCTIVITY[material[j] ?? 0] ?? 0.08;
+        const k = selfCond < nCond ? selfCond : nCond;
+        delta += ((temp[j] ?? AMBIENT_TEMP_C) - tSelf) * k * 0.24;
       }
       if (y > 0) {
         const j = i - width;
-        const nCond = getMaterial(material[j] as MaterialId).conductivity;
-        delta += ((temp[j] ?? AMBIENT_TEMP_C) - tSelf) * Math.min(selfCond, nCond) * 0.25;
+        const nCond = MAT_CONDUCTIVITY[material[j] ?? 0] ?? 0.08;
+        const k = selfCond < nCond ? selfCond : nCond;
+        delta += ((temp[j] ?? AMBIENT_TEMP_C) - tSelf) * k * 0.24;
       }
-      if (y + 1 < height) {
+      if (y < maxY) {
         const j = i + width;
-        const nCond = getMaterial(material[j] as MaterialId).conductivity;
-        delta += ((temp[j] ?? AMBIENT_TEMP_C) - tSelf) * Math.min(selfCond, nCond) * 0.25;
+        const nCond = MAT_CONDUCTIVITY[material[j] ?? 0] ?? 0.08;
+        const k = selfCond < nCond ? selfCond : nCond;
+        delta += ((temp[j] ?? AMBIENT_TEMP_C) - tSelf) * k * 0.24;
       }
 
-      // Gentle ambient relaxation so extreme temperatures settle realistically over time.
-      const coolRate = mat === MaterialId.Empty ? 0.03 : mat === MaterialId.Steam ? 0.015 : 0.004;
+      const coolRate = mat === MaterialId.Empty ? 0.025 : mat === MaterialId.Steam ? 0.012 : 0.003;
       delta += (AMBIENT_TEMP_C - tSelf) * coolRate;
 
-      // Persistent source temperatures for active Fire / Ice.
-      if (mat === MaterialId.Fire && tSelf < 950) {
-        delta += 28;
-      } else if (mat === MaterialId.Ice && tSelf > -5 && tSelf < 1) {
-        delta -= 0.4;
+      if (mat === MaterialId.Fire && tSelf < 980) {
+        delta += 32;
+      } else if (mat === MaterialId.Ice && tSelf > -8 && tSelf < 1) {
+        delta -= 0.45;
       }
 
       tempScratch[i] = clampTemp(tSelf + delta);
@@ -95,41 +119,58 @@ function diffuseHeat(grid: Grid): void {
   temp.set(tempScratch);
 }
 
+/** Move a falling powder with gravity acceleration and organic angle of repose. */
 function tryMovePowder(grid: Grid, x: number, y: number, i: number, density: number): boolean {
-  const { width, height, material } = grid;
-  if (y + 1 >= height) return false;
+  const { width, height, material, velY } = grid;
+  if (y + 1 >= height) {
+    velY[i] = 0;
+    return false;
+  }
 
   const below = i + width;
-  if (isEmptyOrLighterFluid(material[below] as MaterialId, density)) {
-    grid.swapIndices(i, below);
+  if (canDisplace(material[below] ?? 0, density)) {
+    const speed = Math.min(MAX_FALL_SPEED, (velY[i] ?? 0) + 1);
+    let destIdx = below;
+    let curY = y + 1;
+
+    // Step through clear air cells based on current velocity for weighty falls.
+    for (let s = 1; s < speed && curY + 1 < height; s++) {
+      const nextIdx = destIdx + width;
+      if (material[nextIdx] === MaterialId.Empty) {
+        destIdx = nextIdx;
+        curY++;
+      } else {
+        break;
+      }
+    }
+
+    velY[i] = speed;
+    grid.swapIndices(i, destIdx);
     return true;
   }
 
+  // Slight impact damping + natural diagonal slip.
+  velY[i] = 0;
   const firstLeft = (grid.nextUint32() & 1) === 0;
   const dx1 = firstLeft ? -1 : 1;
   const dx2 = -dx1;
 
   const nx1 = x + dx1;
-  if (nx1 >= 0 && nx1 < width) {
-    const diag1 = below + dx1;
-    if (isEmptyOrLighterFluid(material[diag1] as MaterialId, density)) {
-      grid.swapIndices(i, diag1);
-      return true;
-    }
+  if (nx1 >= 0 && nx1 < width && canDisplace(material[below + dx1] ?? 0, density)) {
+    grid.swapIndices(i, below + dx1);
+    return true;
   }
 
   const nx2 = x + dx2;
-  if (nx2 >= 0 && nx2 < width) {
-    const diag2 = below + dx2;
-    if (isEmptyOrLighterFluid(material[diag2] as MaterialId, density)) {
-      grid.swapIndices(i, diag2);
-      return true;
-    }
+  if (nx2 >= 0 && nx2 < width && canDisplace(material[below + dx2] ?? 0, density)) {
+    grid.swapIndices(i, below + dx2);
+    return true;
   }
 
   return false;
 }
 
+/** Move a liquid with acceleration, surface splashing, and wide horizontal leveling. */
 function tryMoveLiquid(
   grid: Grid,
   x: number,
@@ -137,46 +178,73 @@ function tryMoveLiquid(
   i: number,
   density: number,
   dispersion: number,
+  allowSplash: boolean,
 ): boolean {
-  const { width, height, material } = grid;
+  const { width, height, material, velY } = grid;
+  const prevVel = velY[i] ?? 0;
 
   if (y + 1 < height) {
     const below = i + width;
-    if (isEmptyOrLighterFluid(material[below] as MaterialId, density)) {
-      grid.swapIndices(i, below);
+    if (canDisplace(material[below] ?? 0, density)) {
+      const speed = Math.min(MAX_FALL_SPEED, prevVel + 1);
+      let destIdx = below;
+      let curY = y + 1;
+
+      for (let s = 1; s < speed && curY + 1 < height; s++) {
+        const nextIdx = destIdx + width;
+        if (material[nextIdx] === MaterialId.Empty) {
+          destIdx = nextIdx;
+          curY++;
+        } else {
+          break;
+        }
+      }
+
+      velY[i] = speed;
+      grid.swapIndices(i, destIdx);
       return true;
     }
+
+    // Realistic splash: fast-falling liquid hitting a surface kicks out laterally.
+    if (allowSplash && prevVel >= 3 && y > 0 && grid.rand() < 0.35) {
+      const dir = (grid.nextUint32() & 1) === 0 ? -1 : 1;
+      const sx = x + dir;
+      if (sx >= 0 && sx < width && material[y * width + sx - width] === MaterialId.Empty) {
+        velY[i] = 0;
+        grid.swapIndices(i, y * width + sx - width);
+        return true;
+      }
+    }
+
+    velY[i] = 0;
 
     const firstLeft = (grid.nextUint32() & 1) === 0;
     const dx1 = firstLeft ? -1 : 1;
     const dx2 = -dx1;
 
-    if (x + dx1 >= 0 && x + dx1 < width) {
-      const diag1 = below + dx1;
-      if (isEmptyOrLighterFluid(material[diag1] as MaterialId, density)) {
-        grid.swapIndices(i, diag1);
-        return true;
-      }
+    if (x + dx1 >= 0 && x + dx1 < width && canDisplace(material[below + dx1] ?? 0, density)) {
+      grid.swapIndices(i, below + dx1);
+      return true;
     }
-    if (x + dx2 >= 0 && x + dx2 < width) {
-      const diag2 = below + dx2;
-      if (isEmptyOrLighterFluid(material[diag2] as MaterialId, density)) {
-        grid.swapIndices(i, diag2);
-        return true;
-      }
+    if (x + dx2 >= 0 && x + dx2 < width && canDisplace(material[below + dx2] ?? 0, density)) {
+      grid.swapIndices(i, below + dx2);
+      return true;
     }
+  } else {
+    velY[i] = 0;
   }
 
-  // Horizontal dispersion tries a random preferred side first for level settling.
+  // Horizontal dispersion scans preferred side first for crisp level pools.
   const firstLeft = (grid.nextUint32() & 1) === 0;
+  const row = y * width;
   for (let side = 0; side < 2; side++) {
     const dir = (side === 0 ? firstLeft : !firstLeft) ? -1 : 1;
     let targetIdx = -1;
     for (let step = 1; step <= dispersion; step++) {
       const nx = x + dir * step;
       if (nx < 0 || nx >= width) break;
-      const ni = y * width + nx;
-      if (isEmptyOrLighterFluid(material[ni] as MaterialId, density)) {
+      const ni = row + nx;
+      if (canDisplace(material[ni] ?? 0, density)) {
         targetIdx = ni;
       } else {
         break;
@@ -191,17 +259,19 @@ function tryMoveLiquid(
   return false;
 }
 
+/** Rise gases/flames with gentle convective lateral swirl. */
 function tryMoveGas(grid: Grid, x: number, y: number, i: number, dispersion: number): boolean {
-  const { width, material } = grid;
+  const { width, material, tick } = grid;
+  const wind = Math.sin(y * 0.075 + tick * 0.055);
+  const windBias = wind > 0.28 ? 1 : wind < -0.28 ? -1 : 0;
 
   if (y > 0) {
     const above = i - width;
-    const drift = grid.randInt(3) - 1;
+    const drift = windBias !== 0 && grid.rand() < 0.5 ? windBias : grid.randInt(3) - 1;
     const nx = x + drift;
-    if (nx >= 0 && nx < width && isEmptyOrGas(material[above + drift] as MaterialId)) {
+    if (nx >= 0 && nx < width && canGasDisplace(material[above + drift] ?? 0)) {
       const dest = above + drift;
-      const destMat = material[dest] as MaterialId;
-      if (destMat === MaterialId.Empty) {
+      if (material[dest] === MaterialId.Empty) {
         grid.swapIndices(i, dest);
         return true;
       }
@@ -212,11 +282,12 @@ function tryMoveGas(grid: Grid, x: number, y: number, i: number, dispersion: num
     }
   }
 
-  const dir = (grid.nextUint32() & 1) === 0 ? -1 : 1;
+  const dir = windBias !== 0 && grid.rand() < 0.65 ? windBias : (grid.nextUint32() & 1) === 0 ? -1 : 1;
+  const row = y * width;
   for (let step = 1; step <= dispersion; step++) {
     const nx = x + dir * step;
     if (nx < 0 || nx >= width) break;
-    const ni = y * width + nx;
+    const ni = row + nx;
     if (material[ni] === MaterialId.Empty) {
       grid.swapIndices(i, ni);
       return true;
@@ -233,7 +304,7 @@ function stepSand(grid: Grid, x: number, y: number, i: number): void {
     grid.updated[i] = grid.stepStamp;
     return;
   }
-  tryMovePowder(grid, x, y, i, getMaterial(MaterialId.Sand).density);
+  tryMovePowder(grid, x, y, i, MAT_DENSITY[MaterialId.Sand] ?? 70);
 }
 
 function stepWater(grid: Grid, x: number, y: number, i: number): void {
@@ -244,28 +315,50 @@ function stepWater(grid: Grid, x: number, y: number, i: number): void {
     return;
   }
   if (t >= 100) {
-    grid.setIndex(i, MaterialId.Steam, Math.max(t, 120));
+    grid.setIndex(i, MaterialId.Steam, Math.max(t, 125));
     grid.updated[i] = grid.stepStamp;
     return;
   }
 
-  // Quench adjacent fire into steam.
-  for (const [dx, dy] of NEIGHBORS_4) {
-    const nx = x + dx;
-    const ny = y + dy;
-    if (!grid.inBounds(nx, ny)) continue;
-    const ni = grid.index(nx, ny);
-    if (grid.material[ni] === MaterialId.Fire) {
-      grid.setIndex(ni, MaterialId.Steam, 140);
-      grid.setIndex(i, MaterialId.Steam, 120);
-      grid.updated[i] = grid.stepStamp;
-      grid.updated[ni] = grid.stepStamp;
-      return;
-    }
+  const { width, height, material } = grid;
+  if (x + 1 < width && material[i + 1] === MaterialId.Fire) {
+    grid.setIndex(i + 1, MaterialId.Steam, 145);
+    grid.setIndex(i, MaterialId.Steam, 125);
+    grid.updated[i] = grid.stepStamp;
+    grid.updated[i + 1] = grid.stepStamp;
+    return;
+  }
+  if (x > 0 && material[i - 1] === MaterialId.Fire) {
+    grid.setIndex(i - 1, MaterialId.Steam, 145);
+    grid.setIndex(i, MaterialId.Steam, 125);
+    grid.updated[i] = grid.stepStamp;
+    grid.updated[i - 1] = grid.stepStamp;
+    return;
+  }
+  if (y + 1 < height && material[i + width] === MaterialId.Fire) {
+    grid.setIndex(i + width, MaterialId.Steam, 145);
+    grid.setIndex(i, MaterialId.Steam, 125);
+    grid.updated[i] = grid.stepStamp;
+    grid.updated[i + width] = grid.stepStamp;
+    return;
+  }
+  if (y > 0 && material[i - width] === MaterialId.Fire) {
+    grid.setIndex(i - width, MaterialId.Steam, 145);
+    grid.setIndex(i, MaterialId.Steam, 125);
+    grid.updated[i] = grid.stepStamp;
+    grid.updated[i - width] = grid.stepStamp;
+    return;
   }
 
-  const def = getMaterial(MaterialId.Water);
-  tryMoveLiquid(grid, x, y, i, def.density, def.dispersion);
+  tryMoveLiquid(
+    grid,
+    x,
+    y,
+    i,
+    MAT_DENSITY[MaterialId.Water] ?? 40,
+    MAT_DISPERSION[MaterialId.Water] ?? 5,
+    true,
+  );
 }
 
 function stepIce(grid: Grid, i: number): void {
@@ -279,26 +372,34 @@ function stepIce(grid: Grid, i: number): void {
 function stepOil(grid: Grid, x: number, y: number, i: number): void {
   const t = grid.temp[i] ?? AMBIENT_TEMP_C;
   if (t >= 190 && grid.rand() < 0.35) {
-    grid.setIndex(i, MaterialId.Fire, 1250);
+    grid.setIndex(i, MaterialId.Fire, 1280);
     grid.updated[i] = grid.stepStamp;
     return;
   }
-  for (const [dx, dy] of NEIGHBORS_4) {
-    const nx = x + dx;
-    const ny = y + dy;
-    if (!grid.inBounds(nx, ny)) continue;
-    if (grid.getMaterial(nx, ny) === MaterialId.Fire) {
-      grid.setIndex(i, MaterialId.Fire, 1280);
-      grid.updated[i] = grid.stepStamp;
-      return;
-    }
+  const { width, height, material } = grid;
+  if (
+    (x + 1 < width && material[i + 1] === MaterialId.Fire) ||
+    (x > 0 && material[i - 1] === MaterialId.Fire) ||
+    (y > 0 && material[i - width] === MaterialId.Fire) ||
+    (y + 1 < height && material[i + width] === MaterialId.Fire)
+  ) {
+    grid.setIndex(i, MaterialId.Fire, 1320);
+    grid.updated[i] = grid.stepStamp;
+    return;
   }
-  const def = getMaterial(MaterialId.Oil);
-  tryMoveLiquid(grid, x, y, i, def.density, def.dispersion);
+
+  tryMoveLiquid(
+    grid,
+    x,
+    y,
+    i,
+    MAT_DENSITY[MaterialId.Oil] ?? 28,
+    MAT_DISPERSION[MaterialId.Oil] ?? 4,
+    false,
+  );
 }
 
 function stepAcid(grid: Grid, x: number, y: number, i: number): void {
-  // Check adjacent cells to corrode (Glass is strictly immune).
   const start = grid.randInt(NEIGHBORS_4.length);
   for (let k = 0; k < NEIGHBORS_4.length; k++) {
     const pair = NEIGHBORS_4[(start + k) % NEIGHBORS_4.length]!;
@@ -306,29 +407,36 @@ function stepAcid(grid: Grid, x: number, y: number, i: number): void {
     const ny = y + pair[1];
     if (!grid.inBounds(nx, ny)) continue;
     const ni = grid.index(nx, ny);
-    const nMat = grid.material[ni] as MaterialId;
-    if (getMaterial(nMat).corrodible && grid.rand() < 0.22) {
-      grid.setIndex(ni, MaterialId.Smoke, 95);
+    const nMat = grid.material[ni] ?? 0;
+    if (MAT_CORRODIBLE[nMat] === 1 && grid.rand() < 0.24) {
+      grid.setIndex(ni, MaterialId.Smoke, 105);
       grid.updated[ni] = grid.stepStamp;
-      if (grid.rand() < 0.55) {
-        grid.setIndex(i, MaterialId.Empty, 55);
+      if (grid.rand() < 0.52) {
+        grid.setIndex(i, MaterialId.Empty, 60);
         grid.updated[i] = grid.stepStamp;
         return;
       }
-      grid.temp[i] = clampTemp((grid.temp[i] ?? 34) + 12);
+      grid.temp[i] = clampTemp((grid.temp[i] ?? 34) + 14);
       break;
     }
   }
 
-  const def = getMaterial(MaterialId.Acid);
-  tryMoveLiquid(grid, x, y, i, def.density, def.dispersion);
+  tryMoveLiquid(
+    grid,
+    x,
+    y,
+    i,
+    MAT_DENSITY[MaterialId.Acid] ?? 48,
+    MAT_DISPERSION[MaterialId.Acid] ?? 4,
+    false,
+  );
 }
 
 function stepFire(grid: Grid, x: number, y: number, i: number): void {
   const currentLife = grid.life[i] ?? 0;
   if (currentLife <= 1) {
-    if (grid.rand() < 0.45) {
-      grid.setIndex(i, MaterialId.Smoke, 110);
+    if (grid.rand() < 0.5) {
+      grid.setIndex(i, MaterialId.Smoke, 120);
     } else {
       grid.setIndex(i, MaterialId.Empty, 95);
     }
@@ -336,14 +444,14 @@ function stepFire(grid: Grid, x: number, y: number, i: number): void {
     return;
   }
   grid.life[i] = currentLife - 1;
-  grid.temp[i] = clampTemp(Math.max(grid.temp[i] ?? 900, 950));
+  grid.temp[i] = clampTemp(Math.max(grid.temp[i] ?? 900, 960));
 
   for (const [dx, dy] of NEIGHBORS_4) {
     const nx = x + dx;
     const ny = y + dy;
     if (!grid.inBounds(nx, ny)) continue;
     const ni = grid.index(nx, ny);
-    const nMat = grid.material[ni] as MaterialId;
+    const nMat = grid.material[ni] ?? 0;
     if (nMat === MaterialId.Water) {
       grid.setIndex(i, MaterialId.Steam, 145);
       grid.setIndex(ni, MaterialId.Steam, 125);
@@ -352,19 +460,19 @@ function stepFire(grid: Grid, x: number, y: number, i: number): void {
       return;
     }
 
-    const nDef = getMaterial(nMat);
-    if (nDef.flammability > 0) {
+    const flam = MAT_FLAMMABILITY[nMat] ?? 0;
+    if (flam > 0) {
       grid.temp[ni] = clampTemp((grid.temp[ni] ?? AMBIENT_TEMP_C) + 220);
-      if (grid.rand() < nDef.flammability * 0.65) {
-        grid.setIndex(ni, MaterialId.Fire, nMat === MaterialId.Oil ? 1280 : 1080);
+      if (grid.rand() < flam * 0.65) {
+        grid.setIndex(ni, MaterialId.Fire, nMat === MaterialId.Oil ? 1320 : 1080);
         grid.updated[ni] = grid.stepStamp;
       }
     } else if (nMat === MaterialId.Sand) {
-      grid.temp[ni] = clampTemp((grid.temp[ni] ?? AMBIENT_TEMP_C) + 120);
+      grid.temp[ni] = clampTemp((grid.temp[ni] ?? AMBIENT_TEMP_C) + 125);
     }
   }
 
-  tryMoveGas(grid, x, y, i, getMaterial(MaterialId.Fire).dispersion);
+  tryMoveGas(grid, x, y, i, MAT_DISPERSION[MaterialId.Fire] ?? 2);
 }
 
 function stepSteam(grid: Grid, x: number, y: number, i: number): void {
@@ -372,7 +480,7 @@ function stepSteam(grid: Grid, x: number, y: number, i: number): void {
   const currentLife = grid.life[i] ?? 0;
 
   if (t <= 85 || (currentLife <= 1 && t < 110)) {
-    grid.setIndex(i, MaterialId.Water, Math.min(t, 78));
+    grid.setIndex(i, MaterialId.Water, Math.min(t, 76));
     grid.updated[i] = grid.stepStamp;
     return;
   }
@@ -380,7 +488,7 @@ function stepSteam(grid: Grid, x: number, y: number, i: number): void {
     grid.life[i] = currentLife - 1;
   }
 
-  tryMoveGas(grid, x, y, i, getMaterial(MaterialId.Steam).dispersion);
+  tryMoveGas(grid, x, y, i, MAT_DISPERSION[MaterialId.Steam] ?? 3);
 }
 
 function stepSmoke(grid: Grid, x: number, y: number, i: number): void {
@@ -391,7 +499,7 @@ function stepSmoke(grid: Grid, x: number, y: number, i: number): void {
     return;
   }
   grid.life[i] = currentLife - 1;
-  tryMoveGas(grid, x, y, i, getMaterial(MaterialId.Smoke).dispersion);
+  tryMoveGas(grid, x, y, i, MAT_DISPERSION[MaterialId.Smoke] ?? 3);
 }
 
 function stepSeed(grid: Grid, x: number, y: number, i: number): void {
@@ -408,7 +516,7 @@ function stepSeed(grid: Grid, x: number, y: number, i: number): void {
       return;
     }
   }
-  tryMovePowder(grid, x, y, i, getMaterial(MaterialId.Seed).density);
+  tryMovePowder(grid, x, y, i, MAT_DENSITY[MaterialId.Seed] ?? 62);
 }
 
 function stepPlant(grid: Grid, x: number, y: number, i: number): void {
@@ -419,16 +527,17 @@ function stepPlant(grid: Grid, x: number, y: number, i: number): void {
     return;
   }
 
-  // Grow upward or slightly sideways when nourished by adjacent Water.
-  if (grid.rand() < 0.08) {
+  // Nourished plants sprout curving upward shoots and occasional leaf buds.
+  if (grid.rand() < 0.085) {
     for (const [dx, dy] of NEIGHBORS_4) {
       const nx = x + dx;
       const ny = y + dy;
       if (!grid.inBounds(nx, ny)) continue;
       const ni = grid.index(nx, ny);
       if (grid.material[ni] === MaterialId.Water) {
-        const gx = x + (grid.randInt(3) - 1);
-        const gy = y - 1;
+        const lean = grid.randInt(5) - 2;
+        const gx = x + (lean < -1 ? -1 : lean > 1 ? 1 : 0);
+        const gy = grid.rand() < 0.8 ? y - 1 : y;
         if (grid.inBounds(gx, gy) && grid.getMaterial(gx, gy) === MaterialId.Empty) {
           const gi = grid.index(gx, gy);
           grid.setIndex(gi, MaterialId.Plant);
@@ -464,26 +573,25 @@ function stepSpark(grid: Grid, x: number, y: number, i: number): void {
     const ny = y + dy;
     if (!grid.inBounds(nx, ny)) continue;
     const ni = grid.index(nx, ny);
-    const nMat = grid.material[ni] as MaterialId;
+    const nMat = grid.material[ni] ?? 0;
 
     if (nMat === MaterialId.Metal) {
-      // Heat the conductor and arc a fresh Spark into a neighboring empty slot along the wire.
-      grid.temp[ni] = clampTemp((grid.temp[ni] ?? AMBIENT_TEMP_C) + 85);
-      if (grid.rand() < 0.55) {
+      grid.temp[ni] = clampTemp((grid.temp[ni] ?? AMBIENT_TEMP_C) + 90);
+      if (grid.rand() < 0.58) {
         const arcDir = NEIGHBORS_4[grid.randInt(NEIGHBORS_4.length)]!;
         const ax = nx + arcDir[0];
         const ay = ny + arcDir[1];
         if (grid.inBounds(ax, ay) && grid.getMaterial(ax, ay) === MaterialId.Empty) {
           const ai = grid.index(ax, ay);
           if (grid.updated[ai] !== grid.stepStamp) {
-            grid.setIndex(ai, MaterialId.Spark, 600);
+            grid.setIndex(ai, MaterialId.Spark, 620);
             grid.life[ai] = Math.max(2, currentLife - 1);
             grid.updated[ai] = grid.stepStamp;
           }
         }
       }
-    } else if (getMaterial(nMat).flammability > 0 && grid.rand() < 0.65) {
-      grid.setIndex(ni, MaterialId.Fire, 1180);
+    } else if ((MAT_FLAMMABILITY[nMat] ?? 0) > 0 && grid.rand() < 0.7) {
+      grid.setIndex(ni, MaterialId.Fire, 1240);
       grid.updated[ni] = grid.stepStamp;
     } else if (nMat === MaterialId.Water && grid.rand() < 0.3) {
       grid.setIndex(ni, MaterialId.Steam, 130);
@@ -491,7 +599,6 @@ function stepSpark(grid: Grid, x: number, y: number, i: number): void {
     }
   }
 
-  // Slight random jitter drift.
   const dx = grid.randInt(3) - 1;
   const dy = grid.randInt(3) - 1;
   if (dx !== 0 || dy !== 0) {
@@ -508,22 +615,21 @@ export function stepSimulation(grid: Grid): void {
   grid.beginStep();
   const { width, height, material, updated, stepStamp } = grid;
   const scanLeftToRight = (grid.tick & 1) === 0;
+  const startX = scanLeftToRight ? 0 : width - 1;
+  const endX = scanLeftToRight ? width : -1;
+  const stepX = scanLeftToRight ? 1 : -1;
 
-  // Bottom-up pass handles powders, liquids, solids, fire, and sparks cleanly.
-  // Flip scan direction per-tick (not per-row) to avoid alternating horizontal comb stripes.
+  // Bottom-up pass with per-tick scan flip avoids alternating horizontal comb stripes.
   for (let y = height - 1; y >= 0; y--) {
     const row = y * width;
-    const startX = scanLeftToRight ? 0 : width - 1;
-    const endX = scanLeftToRight ? width : -1;
-    const stepX = scanLeftToRight ? 1 : -1;
-
     for (let x = startX; x !== endX; x += stepX) {
       const i = row + x;
       if (updated[i] === stepStamp) continue;
 
-      const mat = material[i] as MaterialId;
+      const mat = material[i] ?? 0;
+      if (mat === 0) continue;
+
       switch (mat) {
-        case MaterialId.Empty:
         case MaterialId.Stone:
         case MaterialId.Glass:
         case MaterialId.Metal:
@@ -567,15 +673,11 @@ export function stepSimulation(grid: Grid): void {
   // Top-down pass lets rising gases ascend cleanly without colliding with themselves.
   for (let y = 0; y < height; y++) {
     const row = y * width;
-    const startX = scanLeftToRight ? 0 : width - 1;
-    const endX = scanLeftToRight ? width : -1;
-    const stepX = scanLeftToRight ? 1 : -1;
-
     for (let x = startX; x !== endX; x += stepX) {
       const i = row + x;
       if (updated[i] === stepStamp) continue;
 
-      const mat = material[i] as MaterialId;
+      const mat = material[i] ?? 0;
       if (mat === MaterialId.Steam) {
         stepSteam(grid, x, y, i);
       } else if (mat === MaterialId.Smoke) {
@@ -584,7 +686,7 @@ export function stepSimulation(grid: Grid): void {
     }
   }
 
-  // Diffuse heat every second tick for smooth thermal gradients and steady 60 FPS headroom.
+  // Diffuse heat every second tick for smooth thermal gradients at 60 FPS.
   if ((grid.tick & 1) === 0) {
     diffuseHeat(grid);
   }
