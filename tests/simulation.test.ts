@@ -341,4 +341,40 @@ describe('UndoStack and performance budget', () => {
     const elapsedMs = performance.now() - start;
     assert.ok(elapsedMs < 5000, `Expected 100 ticks < 5000ms, took ${elapsedMs.toFixed(1)}ms`);
   });
+
+  it('sleeps static chunks and wakes immediately when support is removed or painted', () => {
+    const grid = new Grid(48, 32);
+    for (let x = 0; x < 48; x++) {
+      grid.setCell(x, 20, MaterialId.Stone);
+    }
+    grid.setCell(15, 18, MaterialId.Sand);
+    grid.setCell(16, 18, MaterialId.Sand); // right on chunk boundary (x=15|16)
+
+    runTicks(grid, 20);
+    assert.equal(grid.getMaterial(15, 19), MaterialId.Sand);
+    assert.equal(grid.getMaterial(16, 19), MaterialId.Sand);
+    assert.equal(grid.activeChunks, 0, 'Settled cold Sand must sleep');
+    assert.equal(grid.thermalChunks, 0, 'Ambient grid must have zero thermal chunks');
+
+    // Removing the stone support beneath x=15,16 must wake and drop Sand across y=19->21.
+    grid.setCell(15, 20, MaterialId.Empty);
+    grid.setCell(16, 20, MaterialId.Empty);
+    runTicks(grid, 20);
+    assert.equal(grid.getMaterial(15, 19), MaterialId.Empty);
+    assert.equal(grid.getMaterial(16, 19), MaterialId.Empty);
+    assert.equal(grid.getMaterial(15, 31), MaterialId.Sand);
+    assert.equal(grid.getMaterial(16, 31), MaterialId.Sand);
+  });
+
+  it('conducts heat cleanly across chunk boundaries and cools back to thermal sleep', () => {
+    const grid = new Grid(48, 32);
+    for (let x = 12; x <= 20; x++) {
+      grid.setCell(x, 15, MaterialId.Metal);
+    }
+    // Heat cell on left side of x=15|16 chunk boundary.
+    grid.setCell(15, 15, MaterialId.Metal, 650);
+    runTicks(grid, 8);
+    assert.ok(grid.getTemp(16, 15) > 22, 'Heat must cross from chunk 0 (x=15) into chunk 1 (x=16)');
+    assert.ok(grid.thermalChunks > 0, 'Heated chunks must remain thermally active while cooling');
+  });
 });

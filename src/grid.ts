@@ -14,6 +14,7 @@ import {
 export const DEFAULT_WIDTH = 480;
 export const DEFAULT_HEIGHT = 320;
 export const DEFAULT_SEED = 0x51a7d1ab;
+export const CHUNK_SIZE = 16;
 
 export interface RawGridState {
   readonly width: number;
@@ -42,6 +43,26 @@ export class Grid {
   /** Stamp buffer: cell holds `stepStamp` when already moved in the current tick. */
   updated: Uint8Array;
 
+  /** Dirty-chunk grid dimensions (`16×16` cell tiles). */
+  readonly chunksX: number;
+  readonly chunksY: number;
+  readonly chunkCount: number;
+  /** Chunks being stepped during the current tick. */
+  chunkAwake: Uint8Array;
+  /** Chunks marked dirty to step during the next tick. */
+  chunkDirtyNext: Uint8Array;
+  /** Chunks that contain non-ambient heat and need thermal diffusion. */
+  chunkThermal: Uint8Array;
+  /** Scratch thermal-chunk flags populated during `diffuseHeat`. */
+  chunkThermalNext: Uint8Array;
+
+  /** Telemetry updated each tick by `stepSimulation`. */
+  activeChunks = 0;
+  thermalChunks = 0;
+  movedLastTick = 0;
+  /** Incremented whenever external input (paint/clear/restore) mutates the world. */
+  renderRevision = 0;
+
   tick = 0;
   stepStamp = 0;
   rngState: number;
@@ -65,6 +86,15 @@ export class Grid {
     this.colorVar = new Uint8Array(this.size);
     this.velY = new Int8Array(this.size);
     this.updated = new Uint8Array(this.size);
+
+    this.chunksX = Math.ceil(width / CHUNK_SIZE);
+    this.chunksY = Math.ceil(height / CHUNK_SIZE);
+    this.chunkCount = this.chunksX * this.chunksY;
+    this.chunkAwake = new Uint8Array(this.chunkCount);
+    this.chunkDirtyNext = new Uint8Array(this.chunkCount);
+    this.chunkThermal = new Uint8Array(this.chunkCount);
+    this.chunkThermalNext = new Uint8Array(this.chunkCount);
+
     this.rngState = seed >>> 0 || DEFAULT_SEED;
 
     this.clear();
@@ -109,6 +139,41 @@ export class Grid {
     return this.temp[this.index(x, y)] ?? AMBIENT_TEMP_C;
   }
 
+  /** Wake the chunk containing `(x, y)` and adjacent chunks within `margin` cells. */
+  wakeCell(x: number, y: number, margin = 2, thermal = false): void {
+    const cx0 = Math.max(0, Math.floor((x - margin) / CHUNK_SIZE));
+    const cx1 = Math.min(this.chunksX - 1, Math.floor((x + margin) / CHUNK_SIZE));
+    const cy0 = Math.max(0, Math.floor((y - margin) / CHUNK_SIZE));
+    const cy1 = Math.min(this.chunksY - 1, Math.floor((y + margin) / CHUNK_SIZE));
+
+    for (let cy = cy0; cy <= cy1; cy++) {
+      const row = cy * this.chunksX;
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const ci = row + cx;
+        this.chunkDirtyNext[ci] = 1;
+        if (thermal) {
+          this.chunkThermal[ci] = 1;
+        }
+      }
+    }
+  }
+
+  /** Wake the chunk containing flat index `i` (plus nearby chunks across borders). */
+  wakeIndex(i: number, margin = 2, thermal = false): void {
+    const y = (i / this.width) | 0;
+    const x = i - y * this.width;
+    this.wakeCell(x, y, margin, thermal);
+  }
+
+  /** Wake all chunks (used after full snapshot restore). */
+  wakeAllChunks(): void {
+    this.chunkDirtyNext.fill(1);
+    this.chunkThermal.fill(1);
+    this.activeChunks = this.chunkCount;
+    this.thermalChunks = this.chunkCount;
+    this.renderRevision++;
+  }
+
   setCell(x: number, y: number, id: MaterialId, tempOverride?: number): void {
     if (!this.inBounds(x, y) || !isValidMaterialId(id)) return;
     this.setIndex(this.index(x, y), id, tempOverride);
@@ -116,21 +181,29 @@ export class Grid {
 
   setIndex(i: number, id: MaterialId, tempOverride?: number): void {
     const def = getMaterial(id);
+    const t = tempOverride !== undefined ? clampTemp(tempOverride) : def.baseTemp;
     this.material[i] = id;
-    this.temp[i] = tempOverride !== undefined ? clampTemp(tempOverride) : def.baseTemp;
+    this.temp[i] = t;
     this.life[i] =
       def.baseLife > 0 ? def.baseLife + (def.lifeJitter > 0 ? this.randInt(def.lifeJitter) : 0) : 0;
     this.colorVar[i] = this.nextUint32() & 0xff;
     this.velY[i] = 0;
+
+    // Wake surrounding chunks with margin wide enough for liquid dispersion & falling.
+    const isHotOrCold = Math.abs(t - AMBIENT_TEMP_C) > 1;
+    this.wakeIndex(i, 6, isHotOrCold);
+    this.renderRevision++;
   }
 
   swapIndices(a: number, b: number): void {
     const matA = this.material[a] ?? MaterialId.Empty;
-    this.material[a] = this.material[b] ?? MaterialId.Empty;
+    const matB = this.material[b] ?? MaterialId.Empty;
+    this.material[a] = matB;
     this.material[b] = matA;
 
     const tempA = this.temp[a] ?? AMBIENT_TEMP_C;
-    this.temp[a] = this.temp[b] ?? AMBIENT_TEMP_C;
+    const tempB = this.temp[b] ?? AMBIENT_TEMP_C;
+    this.temp[a] = tempB;
     this.temp[b] = tempA;
 
     const lifeA = this.life[a] ?? 0;
@@ -147,6 +220,11 @@ export class Grid {
 
     this.updated[a] = this.stepStamp;
     this.updated[b] = this.stepStamp;
+
+    const thermal = Math.abs(tempA - AMBIENT_TEMP_C) > 1 || Math.abs(tempB - AMBIENT_TEMP_C) > 1;
+    this.wakeIndex(a, 6, thermal);
+    this.wakeIndex(b, 6, thermal);
+    this.movedLastTick++;
   }
 
   beginStep(): void {
@@ -155,6 +233,19 @@ export class Grid {
       this.updated.fill(0);
       this.stepStamp = 1;
     }
+
+    // Swap dirty-next flags into awake buffer for this tick.
+    const tmp = this.chunkAwake;
+    this.chunkAwake = this.chunkDirtyNext;
+    this.chunkDirtyNext = tmp;
+    this.chunkDirtyNext.fill(0);
+    this.movedLastTick = 0;
+
+    let active = 0;
+    for (let c = 0; c < this.chunkCount; c++) {
+      if (this.chunkAwake[c] === 1) active++;
+    }
+    this.activeChunks = active;
   }
 
   clear(): void {
@@ -165,6 +256,14 @@ export class Grid {
     this.colorVar.fill(0);
     this.velY.fill(0);
     this.updated.fill(0);
+    this.chunkAwake.fill(0);
+    this.chunkDirtyNext.fill(0);
+    this.chunkThermal.fill(0);
+    this.chunkThermalNext.fill(0);
+    this.activeChunks = 0;
+    this.thermalChunks = 0;
+    this.movedLastTick = 0;
+    this.renderRevision++;
     this.tick = 0;
     this.stepStamp = 0;
   }
@@ -289,6 +388,7 @@ export class Grid {
     }
     this.updated.fill(0);
     this.tick = state.tick;
+    this.wakeAllChunks();
     return true;
   }
 }

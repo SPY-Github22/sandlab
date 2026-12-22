@@ -4,7 +4,7 @@
  * Zero DOM dependencies — runs identically in browser and Node 22.
  */
 
-import { Grid } from './grid.js';
+import { CHUNK_SIZE, Grid } from './grid.js';
 import {
   AMBIENT_TEMP_C,
   MATERIAL_COUNT,
@@ -64,59 +64,150 @@ function canGasDisplace(targetMat: number): boolean {
 }
 
 function diffuseHeat(grid: Grid): void {
-  const { width, height, material, temp, tempScratch } = grid;
+  const { width, height, material, temp, tempScratch, chunksX, chunksY, chunkThermal, chunkThermalNext } =
+    grid;
   const maxX = width - 1;
   const maxY = height - 1;
 
-  for (let y = 0; y < height; y++) {
-    const row = y * width;
-    for (let x = 0; x < width; x++) {
-      const i = row + x;
-      const mat = material[i] ?? 0;
-      const tSelf = temp[i] ?? AMBIENT_TEMP_C;
-      const selfCond = MAT_CONDUCTIVITY[mat] ?? 0.08;
+  // Fast exit when every chunk is at ambient temperature (avoids 307 KB buffer copy).
+  let hasAnyThermal = false;
+  for (let c = 0; c < grid.chunkCount; c++) {
+    if (chunkThermal[c] === 1) {
+      hasAnyThermal = true;
+      break;
+    }
+  }
+  if (!hasAnyThermal) {
+    grid.thermalChunks = 0;
+    return;
+  }
 
-      let delta = 0;
+  // Copy current temperatures first so skipped cold chunks stay exact.
+  tempScratch.set(temp);
+  chunkThermalNext.fill(0);
+  let activeThermal = 0;
 
-      if (x > 0) {
-        const j = i - 1;
-        const nCond = MAT_CONDUCTIVITY[material[j] ?? 0] ?? 0.08;
-        const k = selfCond < nCond ? selfCond : nCond;
-        delta += ((temp[j] ?? AMBIENT_TEMP_C) - tSelf) * k * 0.24;
-      }
-      if (x < maxX) {
-        const j = i + 1;
-        const nCond = MAT_CONDUCTIVITY[material[j] ?? 0] ?? 0.08;
-        const k = selfCond < nCond ? selfCond : nCond;
-        delta += ((temp[j] ?? AMBIENT_TEMP_C) - tSelf) * k * 0.24;
-      }
-      if (y > 0) {
-        const j = i - width;
-        const nCond = MAT_CONDUCTIVITY[material[j] ?? 0] ?? 0.08;
-        const k = selfCond < nCond ? selfCond : nCond;
-        delta += ((temp[j] ?? AMBIENT_TEMP_C) - tSelf) * k * 0.24;
-      }
-      if (y < maxY) {
-        const j = i + width;
-        const nCond = MAT_CONDUCTIVITY[material[j] ?? 0] ?? 0.08;
-        const k = selfCond < nCond ? selfCond : nCond;
-        delta += ((temp[j] ?? AMBIENT_TEMP_C) - tSelf) * k * 0.24;
+  for (let cy = 0; cy < chunksY; cy++) {
+    const cRow = cy * chunksX;
+    const y0 = cy * CHUNK_SIZE;
+    const y1 = Math.min(height, y0 + CHUNK_SIZE);
+
+    for (let cx = 0; cx < chunksX; cx++) {
+      const cIdx = cRow + cx;
+      if (chunkThermal[cIdx] === 0) continue;
+
+      const x0 = cx * CHUNK_SIZE;
+      const x1 = Math.min(width, x0 + CHUNK_SIZE);
+      let chunkHasHeat = false;
+      let chunkChanged = false;
+
+      for (let y = y0; y < y1; y++) {
+        const row = y * width;
+        for (let x = x0; x < x1; x++) {
+          const i = row + x;
+          const mat = material[i] ?? 0;
+          const tSelf = temp[i] ?? AMBIENT_TEMP_C;
+          const selfCond = MAT_CONDUCTIVITY[mat] ?? 0.08;
+
+          let delta = 0;
+
+          if (x > 0) {
+            const j = i - 1;
+            const tN = temp[j] ?? AMBIENT_TEMP_C;
+            if (tN !== tSelf) {
+              const nCond = MAT_CONDUCTIVITY[material[j] ?? 0] ?? 0.08;
+              const k = selfCond < nCond ? selfCond : nCond;
+              delta += (tN - tSelf) * k * 0.24;
+            }
+          }
+          if (x < maxX) {
+            const j = i + 1;
+            const tN = temp[j] ?? AMBIENT_TEMP_C;
+            if (tN !== tSelf) {
+              const nCond = MAT_CONDUCTIVITY[material[j] ?? 0] ?? 0.08;
+              const k = selfCond < nCond ? selfCond : nCond;
+              delta += (tN - tSelf) * k * 0.24;
+            }
+          }
+          if (y > 0) {
+            const j = i - width;
+            const tN = temp[j] ?? AMBIENT_TEMP_C;
+            if (tN !== tSelf) {
+              const nCond = MAT_CONDUCTIVITY[material[j] ?? 0] ?? 0.08;
+              const k = selfCond < nCond ? selfCond : nCond;
+              delta += (tN - tSelf) * k * 0.24;
+            }
+          }
+          if (y < maxY) {
+            const j = i + width;
+            const tN = temp[j] ?? AMBIENT_TEMP_C;
+            if (tN !== tSelf) {
+              const nCond = MAT_CONDUCTIVITY[material[j] ?? 0] ?? 0.08;
+              const k = selfCond < nCond ? selfCond : nCond;
+              delta += (tN - tSelf) * k * 0.24;
+            }
+          }
+
+          const coolRate = mat === MaterialId.Empty ? 0.025 : mat === MaterialId.Steam ? 0.012 : 0.003;
+          delta += (AMBIENT_TEMP_C - tSelf) * coolRate;
+
+          if (mat === MaterialId.Fire && tSelf < 980) {
+            delta += 32;
+          } else if (mat === MaterialId.Ice && tSelf > -8 && tSelf < 1) {
+            delta -= 0.45;
+          }
+
+          const nextT = clampTemp(tSelf + delta);
+          tempScratch[i] = nextT;
+
+          if (nextT !== tSelf) {
+            chunkChanged = true;
+            // Wake cell's simulation chunk if temperature can trigger a phase change.
+            if (mat === MaterialId.Water && (nextT <= -1 || nextT >= 100)) {
+              grid.chunkDirtyNext[cIdx] = 1;
+            } else if (mat === MaterialId.Ice && nextT >= 2) {
+              grid.chunkDirtyNext[cIdx] = 1;
+            } else if (mat === MaterialId.Sand && nextT >= 900) {
+              grid.chunkDirtyNext[cIdx] = 1;
+            } else if (mat === MaterialId.Oil && nextT >= 190) {
+              grid.chunkDirtyNext[cIdx] = 1;
+            } else if (mat === MaterialId.Wood && nextT >= 280) {
+              grid.chunkDirtyNext[cIdx] = 1;
+            } else if (mat === MaterialId.Plant && nextT >= 230) {
+              grid.chunkDirtyNext[cIdx] = 1;
+            } else if (mat === MaterialId.Steam && nextT <= 85) {
+              grid.chunkDirtyNext[cIdx] = 1;
+            }
+          }
+
+          if (nextT < AMBIENT_TEMP_C - 1 || nextT > AMBIENT_TEMP_C + 1) {
+            chunkHasHeat = true;
+          }
+        }
       }
 
-      const coolRate = mat === MaterialId.Empty ? 0.025 : mat === MaterialId.Steam ? 0.012 : 0.003;
-      delta += (AMBIENT_TEMP_C - tSelf) * coolRate;
-
-      if (mat === MaterialId.Fire && tSelf < 980) {
-        delta += 32;
-      } else if (mat === MaterialId.Ice && tSelf > -8 && tSelf < 1) {
-        delta -= 0.45;
+      if (chunkHasHeat || chunkChanged) {
+        activeThermal++;
+        chunkThermalNext[cIdx] = 1;
+        // Propagate thermal wake to immediate neighbor chunks so heat flows seamlessly.
+        if (chunkHasHeat) {
+          if (cx > 0) chunkThermalNext[cIdx - 1] = 1;
+          if (cx + 1 < chunksX) chunkThermalNext[cIdx + 1] = 1;
+          if (cy > 0) chunkThermalNext[cIdx - chunksX] = 1;
+          if (cy + 1 < chunksY) chunkThermalNext[cIdx + chunksX] = 1;
+        }
+        if (chunkChanged) {
+          grid.movedLastTick++;
+        }
       }
-
-      tempScratch[i] = clampTemp(tSelf + delta);
     }
   }
 
   temp.set(tempScratch);
+  const swap = grid.chunkThermal;
+  grid.chunkThermal = chunkThermalNext;
+  grid.chunkThermalNext = swap;
+  grid.thermalChunks = activeThermal;
 }
 
 /** Move a falling powder with gravity acceleration and organic angle of repose. */
@@ -408,16 +499,19 @@ function stepAcid(grid: Grid, x: number, y: number, i: number): void {
     if (!grid.inBounds(nx, ny)) continue;
     const ni = grid.index(nx, ny);
     const nMat = grid.material[ni] ?? 0;
-    if (MAT_CORRODIBLE[nMat] === 1 && grid.rand() < 0.24) {
-      grid.setIndex(ni, MaterialId.Smoke, 105);
-      grid.updated[ni] = grid.stepStamp;
-      if (grid.rand() < 0.52) {
-        grid.setIndex(i, MaterialId.Empty, 60);
-        grid.updated[i] = grid.stepStamp;
-        return;
+    if (MAT_CORRODIBLE[nMat] === 1) {
+      grid.wakeIndex(i, 2, false);
+      if (grid.rand() < 0.24) {
+        grid.setIndex(ni, MaterialId.Smoke, 105);
+        grid.updated[ni] = grid.stepStamp;
+        if (grid.rand() < 0.52) {
+          grid.setIndex(i, MaterialId.Empty, 60);
+          grid.updated[i] = grid.stepStamp;
+          return;
+        }
+        grid.temp[i] = clampTemp((grid.temp[i] ?? 34) + 14);
+        break;
       }
-      grid.temp[i] = clampTemp((grid.temp[i] ?? 34) + 14);
-      break;
     }
   }
 
@@ -445,6 +539,7 @@ function stepFire(grid: Grid, x: number, y: number, i: number): void {
   }
   grid.life[i] = currentLife - 1;
   grid.temp[i] = clampTemp(Math.max(grid.temp[i] ?? 900, 960));
+  grid.wakeIndex(i, 2, true);
 
   for (const [dx, dy] of NEIGHBORS_4) {
     const nx = x + dx;
@@ -486,6 +581,7 @@ function stepSteam(grid: Grid, x: number, y: number, i: number): void {
   }
   if (currentLife > 1) {
     grid.life[i] = currentLife - 1;
+    grid.wakeIndex(i, 2, false);
   }
 
   tryMoveGas(grid, x, y, i, MAT_DISPERSION[MaterialId.Steam] ?? 3);
@@ -499,6 +595,7 @@ function stepSmoke(grid: Grid, x: number, y: number, i: number): void {
     return;
   }
   grid.life[i] = currentLife - 1;
+  grid.wakeIndex(i, 2, false);
   tryMoveGas(grid, x, y, i, MAT_DISPERSION[MaterialId.Smoke] ?? 3);
 }
 
@@ -528,13 +625,14 @@ function stepPlant(grid: Grid, x: number, y: number, i: number): void {
   }
 
   // Nourished plants sprout curving upward shoots and occasional leaf buds.
-  if (grid.rand() < 0.085) {
-    for (const [dx, dy] of NEIGHBORS_4) {
-      const nx = x + dx;
-      const ny = y + dy;
-      if (!grid.inBounds(nx, ny)) continue;
-      const ni = grid.index(nx, ny);
-      if (grid.material[ni] === MaterialId.Water) {
+  for (const [dx, dy] of NEIGHBORS_4) {
+    const nx = x + dx;
+    const ny = y + dy;
+    if (!grid.inBounds(nx, ny)) continue;
+    const ni = grid.index(nx, ny);
+    if (grid.material[ni] === MaterialId.Water) {
+      grid.wakeIndex(i, 2, false);
+      if (grid.rand() < 0.085) {
         const lean = grid.randInt(5) - 2;
         const gx = x + (lean < -1 ? -1 : lean > 1 ? 1 : 0);
         const gy = grid.rand() < 0.8 ? y - 1 : y;
@@ -567,6 +665,7 @@ function stepSpark(grid: Grid, x: number, y: number, i: number): void {
     return;
   }
   grid.life[i] = currentLife - 1;
+  grid.wakeIndex(i, 2, true);
 
   for (const [dx, dy] of NEIGHBORS_8) {
     const nx = x + dx;
@@ -610,84 +709,112 @@ function stepSpark(grid: Grid, x: number, y: number, i: number): void {
   }
 }
 
-/** Advance the entire world by one deterministic simulation tick. */
+/** Advance the entire world by one deterministic simulation tick (sleeping static chunks). */
 export function stepSimulation(grid: Grid): void {
   grid.beginStep();
-  const { width, height, material, updated, stepStamp } = grid;
+  const { width, height, material, updated, stepStamp, chunksX, chunksY, chunkAwake } = grid;
   const scanLeftToRight = (grid.tick & 1) === 0;
   const startX = scanLeftToRight ? 0 : width - 1;
   const endX = scanLeftToRight ? width : -1;
   const stepX = scanLeftToRight ? 1 : -1;
 
-  // Bottom-up pass with per-tick scan flip avoids alternating horizontal comb stripes.
-  for (let y = height - 1; y >= 0; y--) {
-    const row = y * width;
-    for (let x = startX; x !== endX; x += stepX) {
-      const i = row + x;
-      if (updated[i] === stepStamp) continue;
+  // Bottom-up pass skips sleeping chunks entirely (0 ns for idle 16×16 regions).
+  if (grid.activeChunks > 0) {
+    for (let y = height - 1; y >= 0; y--) {
+      const cyRow = ((y / CHUNK_SIZE) | 0) * chunksX;
+      const row = y * width;
 
-      const mat = material[i] ?? 0;
-      if (mat === 0) continue;
+      for (let cxIdx = 0; cxIdx < chunksX; cxIdx++) {
+        const cx = scanLeftToRight ? cxIdx : chunksX - 1 - cxIdx;
+        if (chunkAwake[cyRow + cx] === 0) continue;
 
-      switch (mat) {
-        case MaterialId.Stone:
-        case MaterialId.Glass:
-        case MaterialId.Metal:
-        case MaterialId.Steam:
-        case MaterialId.Smoke:
-          break;
-        case MaterialId.Sand:
-          stepSand(grid, x, y, i);
-          break;
-        case MaterialId.Water:
-          stepWater(grid, x, y, i);
-          break;
-        case MaterialId.Oil:
-          stepOil(grid, x, y, i);
-          break;
-        case MaterialId.Wood:
-          stepWood(grid, i);
-          break;
-        case MaterialId.Ice:
-          stepIce(grid, i);
-          break;
-        case MaterialId.Acid:
-          stepAcid(grid, x, y, i);
-          break;
-        case MaterialId.Fire:
-          stepFire(grid, x, y, i);
-          break;
-        case MaterialId.Seed:
-          stepSeed(grid, x, y, i);
-          break;
-        case MaterialId.Plant:
-          stepPlant(grid, x, y, i);
-          break;
-        case MaterialId.Spark:
-          stepSpark(grid, x, y, i);
-          break;
+        const cxStart = cx * CHUNK_SIZE;
+        const cxEnd = Math.min(width, cxStart + CHUNK_SIZE);
+        const x0 = scanLeftToRight ? cxStart : cxEnd - 1;
+        const x1 = scanLeftToRight ? cxEnd : cxStart - 1;
+
+        for (let x = x0; x !== x1; x += stepX) {
+          const i = row + x;
+          if (updated[i] === stepStamp) continue;
+
+          const mat = material[i] ?? 0;
+          if (mat === 0) continue;
+
+          switch (mat) {
+            case MaterialId.Stone:
+            case MaterialId.Glass:
+            case MaterialId.Metal:
+            case MaterialId.Steam:
+            case MaterialId.Smoke:
+              break;
+            case MaterialId.Sand:
+              stepSand(grid, x, y, i);
+              break;
+            case MaterialId.Water:
+              stepWater(grid, x, y, i);
+              break;
+            case MaterialId.Oil:
+              stepOil(grid, x, y, i);
+              break;
+            case MaterialId.Wood:
+              stepWood(grid, i);
+              break;
+            case MaterialId.Ice:
+              stepIce(grid, i);
+              break;
+            case MaterialId.Acid:
+              stepAcid(grid, x, y, i);
+              break;
+            case MaterialId.Fire:
+              stepFire(grid, x, y, i);
+              break;
+            case MaterialId.Seed:
+              stepSeed(grid, x, y, i);
+              break;
+            case MaterialId.Plant:
+              stepPlant(grid, x, y, i);
+              break;
+            case MaterialId.Spark:
+              stepSpark(grid, x, y, i);
+              break;
+          }
+        }
+      }
+    }
+
+    // Top-down pass lets rising gases ascend cleanly without colliding with themselves.
+    for (let y = 0; y < height; y++) {
+      const cyRow = ((y / CHUNK_SIZE) | 0) * chunksX;
+      const row = y * width;
+
+      for (let cxIdx = 0; cxIdx < chunksX; cxIdx++) {
+        const cx = scanLeftToRight ? cxIdx : chunksX - 1 - cxIdx;
+        if (chunkAwake[cyRow + cx] === 0) continue;
+
+        const cxStart = cx * CHUNK_SIZE;
+        const cxEnd = Math.min(width, cxStart + CHUNK_SIZE);
+        const x0 = scanLeftToRight ? cxStart : cxEnd - 1;
+        const x1 = scanLeftToRight ? cxEnd : cxStart - 1;
+
+        for (let x = x0; x !== x1; x += stepX) {
+          const i = row + x;
+          if (updated[i] === stepStamp) continue;
+
+          const mat = material[i] ?? 0;
+          if (mat === MaterialId.Steam) {
+            stepSteam(grid, x, y, i);
+          } else if (mat === MaterialId.Smoke) {
+            stepSmoke(grid, x, y, i);
+          }
+        }
       }
     }
   }
+  void startX;
+  void endX;
 
-  // Top-down pass lets rising gases ascend cleanly without colliding with themselves.
-  for (let y = 0; y < height; y++) {
-    const row = y * width;
-    for (let x = startX; x !== endX; x += stepX) {
-      const i = row + x;
-      if (updated[i] === stepStamp) continue;
-
-      const mat = material[i] ?? 0;
-      if (mat === MaterialId.Steam) {
-        stepSteam(grid, x, y, i);
-      } else if (mat === MaterialId.Smoke) {
-        stepSmoke(grid, x, y, i);
-      }
-    }
-  }
-
-  // Diffuse heat every second tick for smooth thermal gradients at 60 FPS.
-  if ((grid.tick & 1) === 0) {
+  // Diffuse heat every second tick, strictly inside active thermal chunks.
+  if ((grid.tick & 1) === 0 && chunksY > 0) {
     diffuseHeat(grid);
   }
 

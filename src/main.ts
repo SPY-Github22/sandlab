@@ -163,6 +163,7 @@ function init(): void {
   const btnPause = requireEl<HTMLButtonElement>('btn-pause');
   const btnStep = requireEl<HTMLButtonElement>('btn-step');
   const btnThermal = requireEl<HTMLButtonElement>('btn-thermal');
+  const btnPower = requireEl<HTMLButtonElement>('btn-power');
   const btnUndo = requireEl<HTMLButtonElement>('btn-undo');
   const btnDemo = requireEl<HTMLButtonElement>('btn-demo');
   const btnClear = requireEl<HTMLButtonElement>('btn-clear');
@@ -185,11 +186,17 @@ function init(): void {
   seedStarterScene(grid);
 
   let selectedMaterial: MaterialId = MaterialId.Sand;
-  let brushRadius = Number(brushRange.value) || 4;
+  let brushRadius = Number(brushRange.value) || 8;
   let overwrite = overwriteToggle.checked;
   let paused = false;
   let thermalMode: ThermalMode = 'off';
+  type PowerMode = 'eco' | 'fps60' | 'fps30';
+  let powerMode: PowerMode = 'eco';
   let toastTimer: number | null = null;
+  let needsRender = true;
+  let lastRenderedRevision = -1;
+  let rafId: number | null = null;
+  let idleSince: number | null = null;
 
   let isDrawing = false;
   let isErasing = false;
@@ -249,12 +256,29 @@ function init(): void {
     btnThermal.textContent = labels[thermalMode];
     btnThermal.classList.toggle('is-highlight', thermalMode !== 'off');
     thermalLegend.classList.toggle('is-visible', thermalMode !== 'off');
+    needsRender = true;
+  }
+
+  function cyclePowerMode(): void {
+    if (powerMode === 'eco') powerMode = 'fps60';
+    else if (powerMode === 'fps60') powerMode = 'fps30';
+    else powerMode = 'eco';
+
+    const labels: Record<PowerMode, string> = {
+      eco: 'Power: Eco',
+      fps60: 'Power: 60',
+      fps30: 'Power: 30',
+    };
+    btnPower.textContent = labels[powerMode];
+    btnPower.classList.toggle('is-highlight', powerMode !== 'fps60');
+    idleSince = null;
   }
 
   function setBrushRadius(next: number): void {
     brushRadius = Math.max(1, Math.min(28, Math.round(next)));
     brushRange.value = String(brushRadius);
     brushValue.textContent = `${brushRadius}px`;
+    needsRender = true;
   }
 
   // Build material palette buttons dynamically from single source of truth.
@@ -329,6 +353,7 @@ function init(): void {
       grid.paintCircle(pos.x, pos.y, brushRadius, mat, forceReplace);
     }
     lastGridPos = pos;
+    needsRender = true;
   }
 
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -354,6 +379,7 @@ function init(): void {
     if (isDrawing) {
       paintAt(pos);
     }
+    needsRender = true;
     updateProbe();
   });
 
@@ -368,6 +394,7 @@ function init(): void {
   canvas.addEventListener('pointerleave', () => {
     hoverPos = null;
     stopStroke();
+    needsRender = true;
     updateProbe();
   });
 
@@ -394,13 +421,16 @@ function init(): void {
   btnStep.addEventListener('click', () => {
     if (!paused) setPaused(true);
     stepSimulation(grid);
+    needsRender = true;
     updateProbe();
   });
 
   btnThermal.addEventListener('click', cycleThermalMode);
+  btnPower.addEventListener('click', cyclePowerMode);
 
   btnUndo.addEventListener('click', () => {
     if (undoStack.popInto(grid)) {
+      needsRender = true;
       updateUndoButton();
       updateProbe();
       showToast('Undid last change');
@@ -410,6 +440,8 @@ function init(): void {
   btnDemo.addEventListener('click', () => {
     undoStack.push(grid);
     seedStarterScene(grid);
+    needsRender = true;
+    idleSince = null;
     updateUndoButton();
     updateProbe();
     showToast('Demo lab restored');
@@ -419,6 +451,8 @@ function init(): void {
     if (grid.countActive() === 0) return;
     undoStack.push(grid);
     grid.clear();
+    needsRender = true;
+    idleSince = null;
     updateUndoButton();
     updateProbe();
     showToast('Canvas cleared (Ctrl+Z to undo)');
@@ -459,6 +493,8 @@ function init(): void {
       }
       undoStack.push(grid);
       grid.restoreState(result.state);
+      needsRender = true;
+      idleSince = null;
       updateUndoButton();
       updateProbe();
       showToast(`Loaded snapshot (tick ${grid.tick})`);
@@ -507,52 +543,106 @@ function init(): void {
     }
   });
 
-  // Main render/simulation loop with clamped dt so background tabs never spike.
-  const STEP_MS = 1000 / 60;
+  // Main render/simulation loop with visibility pause, adaptive Eco FPS, and idle skip.
+  const STEP_60_MS = 1000 / 60;
+  const STEP_30_MS = 1000 / 30;
+  const STEP_IDLE_MS = 1000 / 12;
   let lastTime = performance.now();
+  let lastRenderTime = 0;
   let accumulator = 0;
   let fpsFrames = 0;
   let fpsLast = lastTime;
 
+  function scheduleNextFrame(): void {
+    if (rafId === null && !document.hidden) {
+      rafId = window.requestAnimationFrame(frame);
+    }
+  }
+
   function frame(now: number): void {
+    rafId = null;
+    if (document.hidden) return;
+
     const rawDt = now - lastTime;
     lastTime = now;
     const clampedDt = Math.min(50, Math.max(0, rawDt));
 
+    const worldActive =
+      isDrawing || grid.activeChunks > 0 || grid.thermalChunks > 0 || grid.movedLastTick > 0;
+    if (worldActive || paused) {
+      idleSince = null;
+    } else if (idleSince === null) {
+      idleSince = now;
+    }
+    const isIdleSettled =
+      powerMode === 'eco' && !paused && idleSince !== null && now - idleSince > 800;
+
+    const stepInterval =
+      powerMode === 'fps30' ? STEP_30_MS : isIdleSettled ? STEP_IDLE_MS : STEP_60_MS;
+
+    let didStep = false;
     if (!paused) {
       accumulator += clampedDt;
       let steps = 0;
-      while (accumulator >= STEP_MS && steps < 2) {
+      while (accumulator >= stepInterval && steps < 2) {
         stepSimulation(grid);
-        accumulator -= STEP_MS;
+        accumulator -= stepInterval;
         steps++;
+        didStep = true;
       }
       if (steps >= 2) accumulator = 0;
     }
 
-    renderer.render(
-      grid,
-      thermalMode,
-      hoverPos ? { x: hoverPos.x, y: hoverPos.y, radius: brushRadius } : undefined,
-    );
+    const revisionChanged = grid.renderRevision !== lastRenderedRevision;
+    const renderDue =
+      powerMode === 'fps30' ? now - lastRenderTime >= STEP_30_MS - 1 : true;
+    const shouldRender =
+      needsRender || revisionChanged || (didStep && !isIdleSettled && renderDue);
 
-    fpsFrames++;
-    if (now - fpsLast >= 400) {
+    if (shouldRender) {
+      renderer.render(
+        grid,
+        thermalMode,
+        hoverPos ? { x: hoverPos.x, y: hoverPos.y, radius: brushRadius } : undefined,
+      );
+      needsRender = false;
+      lastRenderedRevision = grid.renderRevision;
+      lastRenderTime = now;
+      fpsFrames++;
+    }
+
+    if (now - fpsLast >= 500) {
       const fps = Math.round((fpsFrames * 1000) / (now - fpsLast));
-      statFps.textContent = `${fps} FPS`;
+      const modeTag = isIdleSettled ? 'IDLE' : `${fps} FPS`;
+      statFps.textContent = modeTag;
       statParticles.textContent = `${grid.countActive().toLocaleString()} cells`;
+      statParticles.title = `Awake chunks: ${grid.activeChunks}/${grid.chunkCount} · Thermal chunks: ${grid.thermalChunks}/${grid.chunkCount}`;
       statTick.textContent = `t=${grid.tick}`;
       if (hoverPos) updateProbe();
       fpsFrames = 0;
       fpsLast = now;
     }
 
-    window.requestAnimationFrame(frame);
+    scheduleNextFrame();
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    } else {
+      lastTime = performance.now();
+      accumulator = 0;
+      needsRender = true;
+      scheduleNextFrame();
+    }
+  });
 
   // Expose ambient constant reference for clarity in initial probe readout.
   void AMBIENT_TEMP_C;
-  window.requestAnimationFrame(frame);
+  scheduleNextFrame();
 }
 
 init();
