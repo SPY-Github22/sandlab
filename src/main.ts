@@ -19,6 +19,15 @@ import {
   serializeSnapshot,
 } from './snapshot.js';
 import { stepSimulation } from './simulation.js';
+import {
+  FanSpeed,
+  THERMAL_HEIGHT,
+  THERMAL_MATERIALS,
+  THERMAL_WIDTH,
+  ThermalLab,
+  ThermalMaterialId,
+} from './thermal-lab.js';
+import { ThermalLabRenderer, renderProbeChart } from './thermal-renderer.js';
 
 function requireEl<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -177,11 +186,44 @@ function init(): void {
   const probeEl = requireEl<HTMLSpanElement>('probe-readout');
   const matDescEl = requireEl<HTMLParagraphElement>('material-desc');
   const thermalLegend = requireEl<HTMLDivElement>('thermal-legend');
+  const legendMinEl = requireEl<HTMLSpanElement>('legend-min');
+  const legendMaxEl = requireEl<HTMLSpanElement>('legend-max');
+  const legendBarEl = requireEl<HTMLSpanElement>('legend-bar');
   const toastEl = requireEl<HTMLDivElement>('toast');
+  const brandSub = requireEl<HTMLSpanElement>('brand-sub');
+  const modeSandboxBtn = requireEl<HTMLButtonElement>('mode-sandbox');
+  const modeThermalBtn = requireEl<HTMLButtonElement>('mode-thermal');
+  const sandboxDock = requireEl<HTMLDivElement>('sandbox-dock');
+  const thermalDock = requireEl<HTMLDivElement>('thermal-dock');
+  const thermalPaletteEl = requireEl<HTMLDivElement>('thermal-palette');
+  const thermalDescEl = requireEl<HTMLParagraphElement>('thermal-desc');
+  const btnProbeTool = requireEl<HTMLButtonElement>('btn-probe-tool');
+  const thermalBrushRange = requireEl<HTMLInputElement>('thermal-brush-size');
+  const thermalBrushValue = requireEl<HTMLSpanElement>('thermal-brush-value');
+  const btnTlabPause = requireEl<HTMLButtonElement>('btn-tlab-pause');
+  const btnHeaterMode = requireEl<HTMLButtonElement>('btn-heater-mode');
+  const btnFanSpeed = requireEl<HTMLButtonElement>('btn-fan-speed');
+  const btnTlabPreset = requireEl<HTMLButtonElement>('btn-tlab-preset');
+  const btnTlabClear = requireEl<HTMLButtonElement>('btn-tlab-clear');
+  const probeReadoutsEl = requireEl<HTMLDivElement>('probe-readouts');
+  const probeChartCanvas = requireEl<HTMLCanvasElement>('probe-chart');
 
   const grid = new Grid(DEFAULT_WIDTH, DEFAULT_HEIGHT);
   const renderer = new PixelRenderer(canvas, DEFAULT_WIDTH, DEFAULT_HEIGHT);
   const undoStack = new UndoStack(12);
+
+  const thermalLab = new ThermalLab(THERMAL_WIDTH, THERMAL_HEIGHT);
+  thermalLab.loadCpuHeatsinkPreset();
+  const thermalRenderer = new ThermalLabRenderer(thermalLab);
+
+  type AppMode = 'sandbox' | 'thermal';
+  let appMode: AppMode = window.location.hash === '#thermal' ? 'thermal' : 'sandbox';
+  let thermalSelectedMat: ThermalMaterialId = ThermalMaterialId.Paste;
+  let thermalProbeTool = false;
+  let thermalBrushRadius = Number(thermalBrushRange.value) || 2;
+  let thermalPaused = false;
+  let thermalHoverPos: { x: number; y: number } | null = null;
+  let thermalLastPos: { x: number; y: number } | null = null;
 
   seedStarterScene(grid);
 
@@ -323,6 +365,172 @@ function init(): void {
   statParticles.textContent = `${grid.countActive().toLocaleString()} cells`;
   statTick.textContent = `t=${grid.tick}`;
 
+  // Build Thermal Lab palette dynamically from real W/(m·K) material table.
+  const thermalButtons = new Map<ThermalMaterialId, HTMLButtonElement>();
+
+  function selectThermalMaterial(id: ThermalMaterialId): void {
+    thermalSelectedMat = id;
+    thermalProbeTool = false;
+    btnProbeTool.classList.remove('is-active');
+    for (const [matId, btn] of thermalButtons) {
+      const active = matId === id;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    const def = THERMAL_MATERIALS[id]!;
+    thermalDescEl.textContent = `${def.name} (${def.kLabel === 'SRC' || def.kLabel === 'FAN' ? def.kLabel : `${def.kLabel} W/m·K`}): ${def.summary}`;
+  }
+
+  for (const def of THERMAL_MATERIALS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mat-btn';
+    btn.title = `${def.name}: ${def.summary}`;
+    btn.setAttribute('aria-pressed', 'false');
+
+    const swatch = document.createElement('span');
+    swatch.className = 'mat-swatch';
+    swatch.style.backgroundColor = `rgb(${def.r}, ${def.g}, ${def.b})`;
+
+    const label = document.createElement('span');
+    label.className = 'mat-name';
+    label.textContent = def.name;
+
+    const kBadge = document.createElement('kbd');
+    kBadge.className = 'mat-key';
+    kBadge.textContent = def.kLabel;
+
+    btn.appendChild(swatch);
+    btn.appendChild(label);
+    btn.appendChild(kBadge);
+    btn.addEventListener('click', () => selectThermalMaterial(def.id));
+    thermalPaletteEl.appendChild(btn);
+    thermalButtons.set(def.id, btn);
+  }
+
+  selectThermalMaterial(ThermalMaterialId.Paste);
+
+  function updateProbeChips(): void {
+    probeReadoutsEl.textContent = '';
+    for (const p of thermalLab.probes) {
+      const chip = document.createElement('div');
+      chip.className = 'probe-chip';
+      const label = document.createElement('span');
+      label.textContent = `T${p.id}`;
+      label.style.color = p.color;
+      label.style.fontWeight = '700';
+      const val = document.createElement('span');
+      val.textContent = `${thermalLab.getTemp(p.x, p.y).toFixed(1)}°C`;
+      chip.appendChild(label);
+      chip.appendChild(val);
+      probeReadoutsEl.appendChild(chip);
+    }
+  }
+
+  function applyAppMode(next: AppMode): void {
+    appMode = next;
+    const isThermal = next === 'thermal';
+    sandboxDock.classList.toggle('is-hidden', isThermal);
+    thermalDock.classList.toggle('is-hidden', !isThermal);
+    modeSandboxBtn.classList.toggle('is-active', !isThermal);
+    modeSandboxBtn.setAttribute('aria-selected', !isThermal ? 'true' : 'false');
+    modeThermalBtn.classList.toggle('is-active', isThermal);
+    modeThermalBtn.setAttribute('aria-selected', isThermal ? 'true' : 'false');
+    brandSub.textContent = isThermal
+      ? '160×100 2D Heat-Transfer Lab'
+      : '480×320 Thermal Chemistry Sandbox';
+    thermalLegend.classList.toggle('is-visible', isThermal || thermalMode !== 'off');
+    legendMinEl.textContent = isThermal ? '20 °C' : '-50 °C';
+    legendMaxEl.textContent = isThermal ? '115 °C' : '1200 °C';
+    legendBarEl.classList.toggle('is-electronics', isThermal);
+    if (isThermal) {
+      const dieTemp = thermalLab.probes[0]
+        ? thermalLab.getTemp(thermalLab.probes[0].x, thermalLab.probes[0].y).toFixed(1)
+        : '—';
+      statParticles.textContent = `T1: ${dieTemp} °C`;
+      statTick.textContent = `n=${thermalLab.stepCount}`;
+      statusBadge.textContent = thermalPaused ? 'PAUSED' : thermalLab.converged ? 'STEADY' : 'SOLVING';
+      statusBadge.classList.toggle('is-paused', thermalPaused);
+      updateProbeChips();
+      renderProbeChart(probeChartCanvas, thermalLab);
+    } else {
+      statParticles.textContent = `${grid.countActive().toLocaleString()} cells`;
+      statTick.textContent = `t=${grid.tick}`;
+      setPaused(paused);
+    }
+    needsRender = true;
+    updateProbe();
+  }
+
+  modeSandboxBtn.addEventListener('click', () => applyAppMode('sandbox'));
+  modeThermalBtn.addEventListener('click', () => applyAppMode('thermal'));
+
+  btnProbeTool.addEventListener('click', () => {
+    thermalProbeTool = !thermalProbeTool;
+    btnProbeTool.classList.toggle('is-active', thermalProbeTool);
+    if (thermalProbeTool) {
+      for (const btn of thermalButtons.values()) {
+        btn.classList.remove('is-active');
+        btn.setAttribute('aria-pressed', 'false');
+      }
+      thermalDescEl.textContent =
+        'Probe tool: click anywhere to pin T1–T4 (click an existing pin to remove it).';
+    } else {
+      selectThermalMaterial(thermalSelectedMat);
+    }
+  });
+
+  thermalBrushRange.addEventListener('input', () => {
+    thermalBrushRadius = Math.max(0, Math.min(10, Number(thermalBrushRange.value) || 0));
+    thermalBrushValue.textContent = `${thermalBrushRadius}px`;
+    needsRender = true;
+  });
+
+  btnTlabPause.addEventListener('click', () => {
+    thermalPaused = !thermalPaused;
+    btnTlabPause.textContent = thermalPaused ? 'Resume' : 'Pause';
+    btnTlabPause.setAttribute('aria-pressed', thermalPaused ? 'true' : 'false');
+    if (appMode === 'thermal') {
+      statusBadge.textContent = thermalPaused ? 'PAUSED' : thermalLab.converged ? 'STEADY' : 'SOLVING';
+      statusBadge.classList.toggle('is-paused', thermalPaused);
+    }
+  });
+
+  btnHeaterMode.addEventListener('click', () => {
+    const next = thermalLab.heaterMode === 'watts' ? 'fixed' : 'watts';
+    thermalLab.setHeaterMode(next);
+    btnHeaterMode.textContent = next === 'watts' ? 'Src: 65 W' : 'Src: 95 °C';
+    needsRender = true;
+    showToast(next === 'watts' ? 'Constant power source (65 W equiv.)' : 'Fixed-temp source (95 °C)');
+  });
+
+  const FAN_ORDER: readonly FanSpeed[] = ['low', 'med', 'high'];
+  btnFanSpeed.addEventListener('click', () => {
+    const idx = FAN_ORDER.indexOf(thermalLab.fanSpeed);
+    const next = FAN_ORDER[(idx + 1) % FAN_ORDER.length]!;
+    thermalLab.setFanSpeed(next);
+    btnFanSpeed.textContent = `Fan: ${next[0]!.toUpperCase()}${next.slice(1)}`;
+    needsRender = true;
+  });
+
+  btnTlabPreset.addEventListener('click', () => {
+    thermalLab.loadCpuHeatsinkPreset();
+    updateProbeChips();
+    renderProbeChart(probeChartCanvas, thermalLab);
+    needsRender = true;
+    showToast('CPU Heatsink preset loaded');
+  });
+
+  btnTlabClear.addEventListener('click', () => {
+    thermalLab.clear();
+    updateProbeChips();
+    renderProbeChart(probeChartCanvas, thermalLab);
+    needsRender = true;
+    showToast('Thermal Lab cleared');
+  });
+
+  applyAppMode(appMode);
+
   function clientToGrid(clientX: number, clientY: number): { x: number; y: number } {
     const rect = canvas.getBoundingClientRect();
     const nx = (clientX - rect.left) / Math.max(1, rect.width);
@@ -332,7 +540,27 @@ function init(): void {
     return { x: gx, y: gy };
   }
 
+  function clientToThermal(clientX: number, clientY: number): { x: number; y: number } {
+    const rect = canvas.getBoundingClientRect();
+    const nx = (clientX - rect.left) / Math.max(1, rect.width);
+    const ny = (clientY - rect.top) / Math.max(1, rect.height);
+    const tx = Math.max(0, Math.min(thermalLab.width - 1, Math.floor(nx * thermalLab.width)));
+    const ty = Math.max(0, Math.min(thermalLab.height - 1, Math.floor(ny * thermalLab.height)));
+    return { x: tx, y: ty };
+  }
+
   function updateProbe(): void {
+    if (appMode === 'thermal') {
+      if (!thermalHoverPos) {
+        probeEl.textContent = 'Hover to inspect k & °C · Right-click erases to Air';
+        return;
+      }
+      const { x, y } = thermalHoverPos;
+      const mat = THERMAL_MATERIALS[thermalLab.getMaterial(x, y)] ?? THERMAL_MATERIALS[0]!;
+      const t = thermalLab.getTemp(x, y);
+      probeEl.textContent = `(${x}, ${y}) · ${mat.name} (k=${mat.kLabel}) · ${t.toFixed(1)} °C`;
+      return;
+    }
     if (!hoverPos) {
       probeEl.textContent = 'Hover canvas to inspect cell · Right-click erases';
       return;
@@ -356,11 +584,49 @@ function init(): void {
     needsRender = true;
   }
 
+  function paintThermalAt(pos: { x: number; y: number }): void {
+    const mat = isErasing ? ThermalMaterialId.Air : thermalSelectedMat;
+    if (thermalLastPos) {
+      thermalLab.paintLine(
+        thermalLastPos.x,
+        thermalLastPos.y,
+        pos.x,
+        pos.y,
+        thermalBrushRadius,
+        mat,
+      );
+    } else {
+      thermalLab.paintCircle(pos.x, pos.y, thermalBrushRadius, mat);
+    }
+    thermalLastPos = pos;
+    needsRender = true;
+  }
+
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 && e.button !== 2) return;
     canvas.setPointerCapture(e.pointerId);
+
+    if (appMode === 'thermal') {
+      const pos = clientToThermal(e.clientX, e.clientY);
+      thermalHoverPos = pos;
+      if (e.button === 0 && thermalProbeTool) {
+        thermalLab.pinProbe(pos.x, pos.y);
+        updateProbeChips();
+        renderProbeChart(probeChartCanvas, thermalLab);
+        needsRender = true;
+        updateProbe();
+        return;
+      }
+      isDrawing = true;
+      isErasing = e.button === 2;
+      thermalLastPos = null;
+      paintThermalAt(pos);
+      updateProbe();
+      return;
+    }
+
     undoStack.push(grid);
     updateUndoButton();
 
@@ -374,6 +640,17 @@ function init(): void {
   });
 
   canvas.addEventListener('pointermove', (e) => {
+    if (appMode === 'thermal') {
+      const pos = clientToThermal(e.clientX, e.clientY);
+      thermalHoverPos = pos;
+      if (isDrawing) {
+        paintThermalAt(pos);
+      }
+      needsRender = true;
+      updateProbe();
+      return;
+    }
+
     const pos = clientToGrid(e.clientX, e.clientY);
     hoverPos = pos;
     if (isDrawing) {
@@ -387,12 +664,14 @@ function init(): void {
     isDrawing = false;
     isErasing = false;
     lastGridPos = null;
+    thermalLastPos = null;
   }
 
   canvas.addEventListener('pointerup', stopStroke);
   canvas.addEventListener('pointercancel', stopStroke);
   canvas.addEventListener('pointerleave', () => {
     hoverPos = null;
+    thermalHoverPos = null;
     stopStroke();
     needsRender = true;
     updateProbe();
@@ -521,15 +800,27 @@ function init(): void {
 
     if (e.code === 'Space') {
       e.preventDefault();
-      setPaused(!paused);
+      if (appMode === 'thermal') {
+        btnTlabPause.click();
+      } else {
+        setPaused(!paused);
+      }
       return;
     }
 
     const lower = e.key.toLowerCase();
     if (lower === 's') {
       e.preventDefault();
-      if (!paused) setPaused(true);
-      stepSimulation(grid);
+      if (appMode === 'thermal') {
+        if (!thermalPaused) btnTlabPause.click();
+        thermalLab.step(4);
+        updateProbeChips();
+        renderProbeChart(probeChartCanvas, thermalLab);
+        needsRender = true;
+      } else {
+        if (!paused) setPaused(true);
+        stepSimulation(grid);
+      }
       updateProbe();
     } else if (lower === 't') {
       e.preventDefault();
@@ -562,6 +853,53 @@ function init(): void {
   function frame(now: number): void {
     rafId = null;
     if (document.hidden) return;
+
+    if (appMode === 'thermal') {
+      const didStep = !thermalPaused && !thermalLab.converged;
+      if (didStep) {
+        thermalLab.step(4);
+      }
+
+      if (needsRender || didStep) {
+        thermalRenderer.render(
+          canvas,
+          thermalHoverPos
+            ? {
+                x: thermalHoverPos.x,
+                y: thermalHoverPos.y,
+                radius: thermalBrushRadius,
+                isProbeTool: thermalProbeTool,
+              }
+            : undefined,
+        );
+        needsRender = false;
+        fpsFrames++;
+      }
+
+      if (now - fpsLast >= 250) {
+        const fps = Math.round((fpsFrames * 1000) / (now - fpsLast));
+        statFps.textContent = thermalLab.converged && !thermalPaused ? 'STEADY' : `${fps} FPS`;
+        const dieTemp = thermalLab.probes[0]
+          ? thermalLab.getTemp(thermalLab.probes[0].x, thermalLab.probes[0].y).toFixed(1)
+          : '—';
+        statParticles.textContent = `T1: ${dieTemp} °C`;
+        statTick.textContent = `n=${thermalLab.stepCount}`;
+        statusBadge.textContent = thermalPaused
+          ? 'PAUSED'
+          : thermalLab.converged
+            ? 'STEADY'
+            : 'SOLVING';
+        statusBadge.classList.toggle('is-paused', thermalPaused);
+        updateProbeChips();
+        renderProbeChart(probeChartCanvas, thermalLab);
+        if (thermalHoverPos) updateProbe();
+        fpsFrames = 0;
+        fpsLast = now;
+      }
+
+      scheduleNextFrame();
+      return;
+    }
 
     const rawDt = now - lastTime;
     lastTime = now;

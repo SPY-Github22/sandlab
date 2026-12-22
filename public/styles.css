@@ -90,6 +90,93 @@ body {
   font-size: 0.82rem;
 }
 
+.mode-switch {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  gap: 3px;
+}
+
+.mode-btn {
+  min-height: 28px;
+  padding: 4px 12px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.mode-btn:hover {
+  color: var(--text);
+}
+
+.mode-btn.is-active {
+  background: var(--accent-bg);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px rgba(92, 179, 255, 0.45);
+}
+
+.dock-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dock-section.is-hidden {
+  display: none;
+}
+
+.probe-tool-btn {
+  width: 100%;
+  margin-top: 6px;
+}
+
+.probe-tool-btn.is-active {
+  border-color: #ffd166;
+  background: rgba(255, 209, 102, 0.16);
+  color: #ffe7a8;
+}
+
+.probe-readouts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  margin-bottom: 7px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.75rem;
+}
+
+.probe-chip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+}
+
+.probe-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+}
+
+#thermal-brush-size {
+  flex: 1;
+  accent-color: var(--accent);
+  min-height: 28px;
+  cursor: pointer;
+}
+
 .telemetry {
   display: flex;
   flex-wrap: wrap;
@@ -177,6 +264,19 @@ body {
 
 .thermal-legend.is-visible {
   opacity: 1;
+}
+
+.thermal-bar.is-electronics {
+  background: linear-gradient(
+    90deg,
+    rgb(22, 34, 62) 0%,
+    rgb(28, 92, 168) 18%,
+    rgb(38, 164, 186) 36%,
+    rgb(88, 198, 108) 54%,
+    rgb(240, 194, 58) 72%,
+    rgb(244, 96, 48) 88%,
+    rgb(255, 236, 176) 100%
+  );
 }
 
 .thermal-bar {

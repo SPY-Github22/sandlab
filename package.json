@@ -7,7 +7,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
-    "test": "node --test dist-tests/tests/simulation.test.js",
+    "test": "node --test dist-tests/tests/simulation.test.js dist-tests/tests/thermal-lab.test.js",
     "serve": "python3 -m http.server 4173 --bind 127.0.0.1"
   },
   "devDependencies": {

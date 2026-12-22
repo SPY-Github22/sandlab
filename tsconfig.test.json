@@ -20,6 +20,7 @@
     "src/grid.ts",
     "src/simulation.ts",
     "src/snapshot.ts",
+    "src/thermal-lab.ts",
     "tests/**/*.ts"
   ]
 }

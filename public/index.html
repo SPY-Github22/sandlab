@@ -12,7 +12,16 @@
         <div class="brand">
           <span class="brand-dot" aria-hidden="true"></span>
           <h1>sandlab</h1>
-          <span class="brand-sub">480×320 Thermal Chemistry Sandbox</span>
+          <span id="brand-sub" class="brand-sub">480×320 Thermal Chemistry Sandbox</span>
+        </div>
+
+        <div class="mode-switch" role="tablist" aria-label="Workspace mode">
+          <button id="mode-sandbox" type="button" class="mode-btn is-active" role="tab" aria-selected="true">
+            Sandbox
+          </button>
+          <button id="mode-thermal" type="button" class="mode-btn" role="tab" aria-selected="false">
+            Thermal Lab
+          </button>
         </div>
 
         <div class="telemetry" aria-live="polite">
@@ -33,9 +42,9 @@
               aria-label="Interactive falling-sand chemistry canvas"
             ></canvas>
             <div id="thermal-legend" class="thermal-legend" aria-hidden="true">
-              <span>-50 °C</span>
-              <span class="thermal-bar"></span>
-              <span>1200 °C</span>
+              <span id="legend-min">-50 °C</span>
+              <span id="legend-bar" class="thermal-bar"></span>
+              <span id="legend-max">1200 °C</span>
             </div>
             <div id="toast" class="toast" role="status" aria-live="polite"></div>
           </div>
@@ -49,63 +58,122 @@
         </section>
 
         <aside class="dock" aria-label="Tools and materials">
-          <div class="panel">
-            <div class="panel-header">
-              <h2>Materials</h2>
-              <span class="panel-note">Keys 0–9</span>
+          <div id="sandbox-dock" class="dock-section">
+            <div class="panel">
+              <div class="panel-header">
+                <h2>Materials</h2>
+                <span class="panel-note">Keys 0–9</span>
+              </div>
+              <div id="palette" class="palette"></div>
+              <p id="material-desc" class="material-desc"></p>
             </div>
-            <div id="palette" class="palette"></div>
-            <p id="material-desc" class="material-desc"></p>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2>Brush</h2>
+                <span id="brush-value" class="panel-note">8px</span>
+              </div>
+              <div class="brush-row">
+                <label for="brush-size" class="sr-only">Brush radius</label>
+                <input id="brush-size" type="range" min="1" max="28" value="8" />
+                <label class="toggle-chip">
+                  <input id="overwrite-toggle" type="checkbox" />
+                  <span>Replace</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2>Controls</h2>
+              </div>
+              <div class="button-grid">
+                <button id="btn-pause" type="button" class="ctrl-btn" aria-pressed="false">
+                  Pause
+                </button>
+                <button id="btn-step" type="button" class="ctrl-btn" disabled>Step</button>
+                <button id="btn-thermal" type="button" class="ctrl-btn">Thermal: Off</button>
+                <button id="btn-power" type="button" class="ctrl-btn is-highlight" title="Cycle Eco (auto idle sleep) / 60 FPS / 30 FPS">
+                  Power: Eco
+                </button>
+                <button id="btn-undo" type="button" class="ctrl-btn" disabled>Undo</button>
+                <button id="btn-demo" type="button" class="ctrl-btn">Demo</button>
+                <button id="btn-clear" type="button" class="ctrl-btn danger wide">Clear Canvas</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2>Snapshots</h2>
+                <span class="panel-note">RLE JSON</span>
+              </div>
+              <div class="button-grid">
+                <button id="btn-save" type="button" class="ctrl-btn">Save JSON</button>
+                <button id="btn-load" type="button" class="ctrl-btn">Load JSON</button>
+                <input
+                  id="snapshot-file"
+                  type="file"
+                  accept=".json,application/json"
+                  class="sr-only"
+                />
+              </div>
+            </div>
           </div>
 
-          <div class="panel">
-            <div class="panel-header">
-              <h2>Brush</h2>
-              <span id="brush-value" class="panel-note">8px</span>
-            </div>
-            <div class="brush-row">
-              <label for="brush-size" class="sr-only">Brush radius</label>
-              <input id="brush-size" type="range" min="1" max="28" value="8" />
-              <label class="toggle-chip">
-                <input id="overwrite-toggle" type="checkbox" />
-                <span>Replace</span>
-              </label>
-            </div>
-          </div>
-
-          <div class="panel">
-            <div class="panel-header">
-              <h2>Controls</h2>
-            </div>
-            <div class="button-grid">
-              <button id="btn-pause" type="button" class="ctrl-btn" aria-pressed="false">
-                Pause
+          <div id="thermal-dock" class="dock-section is-hidden">
+            <div class="panel">
+              <div class="panel-header">
+                <h2>Thermal Layers</h2>
+                <span class="panel-note">k (W/m·K)</span>
+              </div>
+              <div id="thermal-palette" class="palette"></div>
+              <button id="btn-probe-tool" type="button" class="ctrl-btn wide probe-tool-btn">
+                Pin Probe (T1–T4)
               </button>
-              <button id="btn-step" type="button" class="ctrl-btn" disabled>Step</button>
-              <button id="btn-thermal" type="button" class="ctrl-btn">Thermal: Off</button>
-              <button id="btn-power" type="button" class="ctrl-btn is-highlight" title="Cycle Eco (auto idle sleep) / 60 FPS / 30 FPS">
-                Power: Eco
-              </button>
-              <button id="btn-undo" type="button" class="ctrl-btn" disabled>Undo</button>
-              <button id="btn-demo" type="button" class="ctrl-btn">Demo</button>
-              <button id="btn-clear" type="button" class="ctrl-btn danger wide">Clear Canvas</button>
+              <p id="thermal-desc" class="material-desc"></p>
             </div>
-          </div>
 
-          <div class="panel">
-            <div class="panel-header">
-              <h2>Snapshots</h2>
-              <span class="panel-note">RLE JSON</span>
+            <div class="panel">
+              <div class="panel-header">
+                <h2>Brush</h2>
+                <span id="thermal-brush-value" class="panel-note">2px</span>
+              </div>
+              <div class="brush-row">
+                <label for="thermal-brush-size" class="sr-only">Thermal brush radius</label>
+                <input id="thermal-brush-size" type="range" min="0" max="10" value="2" />
+              </div>
             </div>
-            <div class="button-grid">
-              <button id="btn-save" type="button" class="ctrl-btn">Save JSON</button>
-              <button id="btn-load" type="button" class="ctrl-btn">Load JSON</button>
-              <input
-                id="snapshot-file"
-                type="file"
-                accept=".json,application/json"
-                class="sr-only"
-              />
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2>Heater &amp; Fan</h2>
+              </div>
+              <div class="button-grid">
+                <button id="btn-tlab-pause" type="button" class="ctrl-btn" aria-pressed="false">
+                  Pause
+                </button>
+                <button id="btn-heater-mode" type="button" class="ctrl-btn is-highlight">
+                  Src: 65 W
+                </button>
+                <button id="btn-fan-speed" type="button" class="ctrl-btn">
+                  Fan: Med
+                </button>
+                <button id="btn-tlab-preset" type="button" class="ctrl-btn">
+                  CPU Preset
+                </button>
+                <button id="btn-tlab-clear" type="button" class="ctrl-btn danger wide">
+                  Clear Lab
+                </button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2>Live Probes</h2>
+                <span class="panel-note">°C vs time</span>
+              </div>
+              <div id="probe-readouts" class="probe-readouts"></div>
+              <canvas id="probe-chart" class="probe-chart" width="276" height="98"></canvas>
             </div>
           </div>
         </aside>
